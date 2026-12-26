@@ -720,14 +720,34 @@ function RetentionSection({ draft, set, editable }: SectionProps) {
     <SectionCard title="数据保留" subtitle="超过期限的记录会被定时清掉">
       <FieldRow>
         <NumberField
-          label="高频指标"
+          label="原始采样"
           value={draft.metricRetentionHours}
           onChange={(v) => set('metricRetentionHours', v)}
           suffix="小时"
           min={2}
           max={720}
           editable={editable}
-          hint="每台机器每几秒一条，是库里最大的一张表。详情页最长看 24 小时曲线"
+          hint="每台机器每几秒一条，是库里最大的一张表。24 小时以内的曲线读它，设得比 24 小时短曲线就会缺一截"
+        />
+        <NumberField
+          label="5 分钟历史"
+          value={draft.historyFineDays}
+          onChange={(v) => set('historyFineDays', v)}
+          suffix="天"
+          min={8}
+          max={730}
+          editable={editable}
+          hint="原始采样按 5 分钟算出的均值和峰值，7 天曲线读它"
+        />
+        <NumberField
+          label="1 小时历史"
+          value={draft.historyCoarseDays}
+          onChange={(v) => set('historyCoarseDays', v)}
+          suffix="天"
+          min={0}
+          max={3650}
+          editable={editable}
+          hint="0 表示永久保留，否则至少 31 天。30 天曲线读它，一台机器一年不到 9000 行"
         />
         <NumberField
           label="审计日志"

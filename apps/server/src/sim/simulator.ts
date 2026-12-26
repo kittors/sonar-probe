@@ -1,4 +1,5 @@
 import { db, isFreshDatabase } from '../db.js';
+import { FINE_MS, rebuildCoarse } from '../history.js';
 import { dayKeyIn, getSettings } from '../settings.js';
 import { Rng, clamp, ouStep } from './rng.js';
 import {
@@ -320,6 +321,7 @@ export function seedDatabase(): void {
       backfillHistory(st, now);
       seedPeers(st, now);
     }
+    rebuildCoarse();
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
@@ -373,6 +375,8 @@ function backfillHistory(st: RuntimeState, now: number): void {
       );
     });
   }
+
+  seedLongHistory(st, now);
 
   // 最近 24 小时，每分钟一个采样点 —— 详情页一打开就有完整曲线
   if (seed.health === 'offline') return;
@@ -432,6 +436,44 @@ function backfillHistory(st: RuntimeState, now: number): void {
       conns: warm.conns,
       processes: warm.processes,
     });
+  }
+}
+
+/**
+ * 24 小时之前那 30 天的曲线，直接写成 5 分钟桶。
+ *
+ * 按分钟生成原始采样再降采样也能得到同样的东西，只是十几台机器要写五十万行，
+ * 演示面板得等上半分钟才起得来。小时桶由 rebuildCoarse 从这里算。
+ */
+function seedLongHistory(st: RuntimeState, now: number): void {
+  const { seed } = st;
+  const ins = db.prepare(`
+    INSERT OR REPLACE INTO metrics_rollup (node_id,res,ts,samples,cpu,load1,load5,load15,temp_c,
+      mem_used,swap_used,disk_used,net_rx,net_tx,tcp_conns,udp_conns,processes,disk_read,disk_write,
+      cpu_max,load1_max,mem_used_max,net_rx_max,net_tx_max,disk_read_max,disk_write_max)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  `);
+  const end = Math.floor((now - DAY_MS) / FINE_MS) * FINE_MS;
+  const start = end - 30 * DAY_MS;
+  const past = buildRuntime(seed, start);
+  const rng = new Rng(seed.id + ':long');
+  // 中间留一段空白：真机器总有失联的时候，曲线该断开而不是拉一条直线过去
+  const gapFrom = end - rng.int(3, 20) * DAY_MS;
+  const gapTo = gapFrom + rng.int(2, 9) * 3600_000;
+
+  for (let t = start; t < end; t += FINE_MS) {
+    const m = advance(past, t, FINE_MS / 1000);
+    if (t >= gapFrom && t < gapTo) continue;
+    const peak = (v: number, max: number) => Math.min(max, v * rng.float(1.05, 1.9));
+    ins.run(
+      seed.id, FINE_MS, t, 100, m.cpu, m.load1, m.load5, m.load15, m.tempC,
+      m.memUsed, m.swapUsed, m.diskUsed, m.netRx, m.netTx, m.tcpConns, m.udpConns, m.processes,
+      m.diskRead, m.diskWrite,
+      peak(m.cpu, 100), peak(m.load1, seed.cpuCores * 6),
+      Math.min(seed.memTotalGb * GB, Math.round(m.memUsed * rng.float(1.0, 1.06))),
+      Math.round(peak(m.netRx, Infinity)), Math.round(peak(m.netTx, Infinity)),
+      Math.round(peak(m.diskRead, Infinity)), Math.round(peak(m.diskWrite, Infinity)),
+    );
   }
 }
 

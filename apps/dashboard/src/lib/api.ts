@@ -4,7 +4,7 @@ import type {
   DailyTraffic,
   DeletedNode,
   EventLog,
-  Metric,
+  MetricPoint,
   NodeDeletionImpact,
   NodeState,
   PeerTraffic,
@@ -136,8 +136,8 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  metrics: (id: string, range: '15m' | '1h' | '6h' | '24h') =>
-    req<Metric[]>(`/api/nodes/${id}/metrics?range=${range}`),
+  metrics: (id: string, range: '15m' | '1h' | '6h' | '24h' | '7d' | '30d') =>
+    req<MetricPoint[]>(`/api/nodes/${id}/metrics?range=${range}`),
 
 
   dailyTraffic: (id: string, range: DayRange) =>
@@ -510,6 +510,10 @@ export interface PanelSettings {
   quotaWarnPercent: number;
 
   metricRetentionHours: number;
+  /** 5 分钟一个点的历史，天 */
+  historyFineDays: number;
+  /** 1 小时一个点的历史，天。0 = 永久 */
+  historyCoarseDays: number;
   auditRetentionDays: number;
   /** 归因明细（按服务、按对端）保留多少天。日流量总账不受它影响 */
   trafficRetentionDays: number;

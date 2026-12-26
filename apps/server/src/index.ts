@@ -8,7 +8,8 @@ import websocket from '@fastify/websocket';
 import fastifyStatic from '@fastify/static';
 import type { WebSocket } from 'ws';
 
-import { db, pruneAuditLog, pruneMetrics, pruneTrafficDetail, purgeSimulatedData } from './db.js';
+import { db, pruneAuditLog, pruneTrafficDetail, purgeSimulatedData } from './db.js';
+import { getLongHistory, isLongRange, maintainHistory } from './history.js';
 import { refreshRates, refreshRatesIfStale, ratesPayload } from './rates.js';
 import {
   COMMON_TIMEZONES,
@@ -190,7 +191,7 @@ import {
   noteRejectedAttempt,
 } from './tombstones.js';
 import { ensureSetupToken, setupTokenValid, writeOAuthCredentials } from './setup.js';
-import type { BlockMode, NodeState, PublicSettings, ServerMessage } from './types.js';
+import type { BlockMode, MetricPoint, NodeState, PublicSettings, ServerMessage } from './types.js';
 
 const PORT = Number(process.env.PORT ?? 8787);
 const HOST = process.env.HOST ?? '127.0.0.1';
@@ -1146,8 +1147,11 @@ const RANGES: Record<string, number> = {
 app.get<{ Params: { id: string }; Querystring: { range?: string } }>(
   '/api/nodes/:id/metrics',
   { preHandler: requireCap('node:detail') },
-  async (req) => {
-    const span = RANGES[req.query.range ?? '1h'] ?? RANGES['1h']!;
+  async (req): Promise<MetricPoint[]> => {
+    const range = req.query.range;
+    // 7 天、30 天读降采样后的数据，原始采样留不了那么久
+    if (isLongRange(range)) return getLongHistory(req.params.id, range);
+    const span = RANGES[range ?? '1h'] ?? RANGES['1h']!;
     return getMetricHistory(req.params.id, span);
   },
 );
@@ -2937,15 +2941,32 @@ setInterval(() => {
   }
 }, TICK_SECONDS * 1000);
 
+/** 降采样加清理。失败只记日志：它不该拖住同一个定时器里的其他清理，下一分钟会从断点接着收 */
+function runHistoryMaintenance(): void {
+  const s = getSettings();
+  try {
+    maintainHistory({
+      rawHours: s.metricRetentionHours,
+      fineDays: s.historyFineDays,
+      coarseDays: s.historyCoarseDays,
+    });
+  } catch (err) {
+    app.log.error({ err }, 'history rollup failed');
+  }
+}
+
+// 启动时先跑一次：升级上来的面板立刻把手头那一天多的采样收进长期历史，不用等第一分钟
+runHistoryMaintenance();
+
 setInterval(() => {
   const expired = expireRules();
   if (expired > 0) {
     const ev = logEvent(null, 'info', 'unblock', `${expired} 条封禁规则到期自动解除`);
     broadcast(() => ({ type: 'event', event: ev }));
   }
+  runHistoryMaintenance();
   // 保留策略由设置决定，每次都重新读 —— 管理员改完不用等重启
-  const { metricRetentionHours, auditRetentionDays, trafficRetentionDays } = getSettings();
-  pruneMetrics(metricRetentionHours);
+  const { auditRetentionDays, trafficRetentionDays } = getSettings();
   pruneAuditLog(auditRetentionDays);
   pruneTrafficDetail(trafficRetentionDays);
   pruneSessions();

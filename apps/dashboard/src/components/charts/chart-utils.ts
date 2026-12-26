@@ -169,3 +169,82 @@ export function threatLabel(score: number): string {
   if (score >= 25) return '关注';
   return '正常';
 }
+
+// ————————————————————————————————————————————————————————
+// 时间轴
+// ————————————————————————————————————————————————————————
+
+/**
+ * 两个点隔多久算断开。
+ *
+ * 以这批点的典型间隔（中位数）为准，因为同一张图要画三秒一个点的 15 分钟，
+ * 也要画一小时一个点的 30 天，写死任何一个值都只对得上其中一种。
+ * 下限 30 秒：偶尔丢两三次上报很平常，不该把曲线切得支离破碎。
+ */
+export function gapThreshold(ts: number[]): number {
+  if (ts.length < 3) return Infinity;
+  const diffs = ts.slice(1).map((t, i) => t - ts[i]!);
+  diffs.sort((a, b) => a - b);
+  return Math.max(30_000, diffs[Math.floor(diffs.length / 2)]! * 3.2);
+}
+
+/** 按间隔切成连续的几段，返回每段的首尾下标（含）。 */
+export function splitByGap(ts: number[], threshold: number): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  let from = 0;
+  for (let i = 1; i <= ts.length; i++) {
+    if (i === ts.length || ts[i]! - ts[i - 1]! > threshold) {
+      out.push([from, i - 1]);
+      from = i;
+    }
+  }
+  return out;
+}
+
+/** 离给定时刻最近的点。ts 必须升序且非空。 */
+export function nearestTime(ts: number[], at: number): number {
+  let lo = 0;
+  let hi = ts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (ts[mid]! < at) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo > 0 && at - ts[lo - 1]! < ts[lo]! - at ? lo - 1 : lo;
+}
+
+const DAY = 86_400_000;
+
+/**
+ * 横轴刻度。
+ *
+ * 两天以内写时分，均匀分布；更长的区间写日期并对齐到当天零点 ——
+ * 七天的图上标"14:37"没有人知道是哪一天的 14:37。
+ */
+export function timeTicks(t0: number, t1: number, max: number): Array<{ ts: number; label: string }> {
+  if (!(t1 > t0)) return [];
+  if (t1 - t0 <= 2 * DAY) {
+    const n = Math.min(6, max);
+    return Array.from({ length: n }, (_, i) => {
+      const ts = t0 + ((t1 - t0) * i) / (n - 1);
+      return {
+        ts,
+        label: new Date(ts).toLocaleTimeString('zh-CN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }),
+      };
+    });
+  }
+  const every = Math.max(1, Math.ceil((t1 - t0) / DAY / max));
+  const out: Array<{ ts: number; label: string }> = [];
+  const d = new Date(t0);
+  d.setHours(0, 0, 0, 0);
+  if (d.getTime() < t0) d.setDate(d.getDate() + 1);
+  // 用 setDate 逐日推进而不是加 24 小时：夏令时那天不是 24 小时，会偏出一小时
+  for (; d.getTime() <= t1; d.setDate(d.getDate() + every)) {
+    out.push({ ts: d.getTime(), label: `${d.getMonth() + 1}/${d.getDate()}` });
+  }
+  return out;
+}

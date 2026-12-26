@@ -87,7 +87,12 @@ import {
 } from '../components/icons';
 
 /** 负载曲线的时间窗，和流量的日期区间是两码事，别混用一个名字 */
-type MetricRange = '15m' | '1h' | '6h' | '24h';
+type MetricRange = '15m' | '1h' | '6h' | '24h' | '7d' | '30d';
+/** 长区间读的是降采样数据：每个点代表多长一段、整张图跨多长 */
+const LONG_RANGE: Partial<Record<MetricRange, { stepMs: number; spanMs: number; stepLabel: string }>> = {
+  '7d': { stepMs: 15 * 60_000, spanMs: 7 * 86_400_000, stepLabel: '15 分钟' },
+  '30d': { stepMs: 3600_000, spanMs: 30 * 86_400_000, stepLabel: '1 小时' },
+};
 type Tab = 'load' | 'traffic' | 'security';
 
 export function NodeDetail() {
@@ -139,7 +144,11 @@ export function NodeDetail() {
   const activePreset = presets.find((p) => isSameRange(trafficRange, p.range()))?.key;
 
   // 没权限的接口干脆不发请求 —— 发了也是 403，白白在控制台刷一片红
-  const metrics = useAsync(() => api.metrics(id!, range), [id, range]);
+  const metrics = useAsync(
+    // 区间跟着数据一起存：切换时旧数据还会在图上留几百毫秒，画它得用它自己的口径
+    () => api.metrics(id!, range).then((points) => ({ range, points, fetchedAt: Date.now() })),
+    [id, range],
+  );
   const daily = useAsync(
     () => (can('traffic:daily') ? api.dailyTraffic(id!, trafficRange) : Promise.resolve([])),
     [id, trafficRange],
@@ -176,7 +185,7 @@ export function NodeDetail() {
   const { reload: reloadMetrics } = metrics;
   const { reload: reloadPeers } = peers;
   useEffect(() => {
-    const period = range === '15m' ? 10_000 : range === '1h' ? 20_000 : 60_000;
+    const period = LONG_RANGE[range] ? 300_000 : range === '15m' ? 10_000 : range === '1h' ? 20_000 : 60_000;
     const t = setInterval(reloadMetrics, period);
     return () => clearInterval(t);
   }, [range, reloadMetrics]);
@@ -224,7 +233,17 @@ export function NodeDetail() {
   // 服务端存的时候已经过滤过协议，这里再查一遍：库里可能有更早版本写进去的脏数据
   const panelUrl = safeUrl(node.panelUrl);
 
-  const ts = metrics.data?.map((x) => x.ts) ?? [];
+  const points = metrics.data?.points ?? [];
+  const ts = points.map((x) => x.ts);
+  const long = metrics.data ? LONG_RANGE[metrics.data.range] : undefined;
+  const spanStart = long ? metrics.data!.fetchedAt - long.spanMs : 0;
+  const chartProps = long
+    ? {
+        timestamps: ts,
+        domain: [spanStart, metrics.data!.fetchedAt] as [number, number],
+        stepMs: long.stepMs,
+      }
+    : { timestamps: ts };
   // 只在数据窗口真的变了时才重播动画 —— 每 20 秒一次的轮询刷新不该闪
   const chartKey = `${range}:${ts.length}:${ts[0] ?? 0}`;
   const activeRules = blocks.data?.filter((r) => r.state === 'active' || r.state === 'pending') ?? [];
@@ -484,9 +503,18 @@ export function NodeDetail() {
             <>
               <div className="ds-section-bar">
                 <span className="ds-text-body-sm text-ds-description tnum">
-                  {metrics.data?.length
-                    ? `${metrics.data.length} 个采样点 · ${clockTime(ts[0] ?? 0)} 至 ${clockTime(ts[ts.length - 1] ?? 0)}`
-                    : '正在加载采样数据'}
+                  {points.length === 0
+                    ? metrics.data
+                      ? '这段时间没有数据'
+                      : '正在加载采样数据'
+                    : long
+                      ? `每个点是 ${long.stepLabel}的均值，悬停可看峰值${
+                          // 差一天以上才说：边界上的几个小时不值得解释
+                          ts[0]! - spanStart > 86_400_000
+                            ? ` · 历史从 ${new Date(ts[0]!).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })} 开始`
+                            : ''
+                        }`
+                      : `${points.length} 个采样点 · ${clockTime(ts[0]!)} 至 ${clockTime(ts[ts.length - 1]!)}`}
                 </span>
                 <Segmented
                   value={range}
@@ -497,6 +525,8 @@ export function NodeDetail() {
                     { value: '1h', label: '1 小时' },
                     { value: '6h', label: '6 小时' },
                     { value: '24h', label: '24 小时' },
+                    { value: '7d', label: '7 天' },
+                    { value: '30d', label: '30 天' },
                   ]}
                 />
               </div>
@@ -523,7 +553,7 @@ export function NodeDetail() {
                 >
                   <ChartCard title="CPU 与负载" legend={[['CPU', SERIES.cpu], ['1 分钟负载', SERIES.load]]}>
                     <TimeChart
-                      timestamps={ts}
+                      {...chartProps}
                       yMax={100}
                       yFormat={(v) => `${v.toFixed(0)}%`}
                       series={[
@@ -531,17 +561,19 @@ export function NodeDetail() {
                           key: 'cpu',
                           label: 'CPU',
                           color: SERIES.cpu,
-                          values: metrics.data?.map((x) => x.cpu) ?? [],
+                          values: points.map((x) => x.cpu),
                           format: (v) => `${v.toFixed(1)}%`,
+                          peakText: long && ((i) => `${points[i]!.peak!.cpu.toFixed(1)}%`),
                         },
                         {
                           key: 'load',
                           label: '1 分钟负载',
                           color: SERIES.load,
                           // 负载换算成"占核心数的百分比"才能和 CPU 同轴比较
-                          values:
-                            metrics.data?.map((x) => Math.min(100, (x.load1 / Math.max(1, node.cpuCores)) * 100)) ?? [],
-                          format: (v) => ((v / 100) * node.cpuCores).toFixed(2),
+                          values: points.map((x) => Math.min(100, (x.load1 / Math.max(1, node.cpuCores)) * 100)),
+                          // 读数取原值：画图时封顶在 100%，从图上反算的话负载 8 会显示成核心数
+                          format: (_, i) => points[i]!.load1.toFixed(2),
+                          peakText: long && ((i) => points[i]!.peak!.load1.toFixed(2)),
                         },
                       ]}
                     />
@@ -549,7 +581,7 @@ export function NodeDetail() {
 
                   <ChartCard title="内存占用" legend={[['已用内存', SERIES.mem]]}>
                     <TimeChart
-                      timestamps={ts}
+                      {...chartProps}
                       fill
                       yMax={100}
                       yFormat={(v) => `${v.toFixed(0)}%`}
@@ -558,8 +590,9 @@ export function NodeDetail() {
                           key: 'mem',
                           label: '内存',
                           color: SERIES.mem,
-                          values: metrics.data?.map((x) => ratio(x.memUsed, node.memTotal)) ?? [],
+                          values: points.map((x) => ratio(x.memUsed, node.memTotal)),
                           format: (v) => `${v.toFixed(1)}%  ${bytes((v / 100) * node.memTotal, 1)}`,
+                          peakText: long && ((i) => `${ratio(points[i]!.peak!.memUsed, node.memTotal).toFixed(1)}%`),
                         },
                       ]}
                     />
@@ -567,7 +600,7 @@ export function NodeDetail() {
 
                   <ChartCard title="网络吞吐" legend={[['上行', SERIES.tx], ['下行', SERIES.rx]]}>
                     <TimeChart
-                      timestamps={ts}
+                      {...chartProps}
                       byteScale
                       yFormat={(v) => bytes(v, 0)}
                       series={[
@@ -575,15 +608,17 @@ export function NodeDetail() {
                           key: 'tx',
                           label: '上行',
                           color: SERIES.tx,
-                          values: metrics.data?.map((x) => x.netTx) ?? [],
+                          values: points.map((x) => x.netTx),
                           format: (v) => rate(v),
+                          peakText: long && ((i) => rate(points[i]!.peak!.netTx)),
                         },
                         {
                           key: 'rx',
                           label: '下行',
                           color: SERIES.rx,
-                          values: metrics.data?.map((x) => x.netRx) ?? [],
+                          values: points.map((x) => x.netRx),
                           format: (v) => rate(v),
+                          peakText: long && ((i) => rate(points[i]!.peak!.netRx)),
                         },
                       ]}
                     />
@@ -591,7 +626,7 @@ export function NodeDetail() {
 
                   <ChartCard title="磁盘 IO" legend={[['读', SERIES.read], ['写', SERIES.write]]}>
                     <TimeChart
-                      timestamps={ts}
+                      {...chartProps}
                       byteScale
                       yFormat={(v) => bytes(v, 0)}
                       series={[
@@ -599,15 +634,17 @@ export function NodeDetail() {
                           key: 'read',
                           label: '读取',
                           color: SERIES.read,
-                          values: metrics.data?.map((x) => x.diskRead) ?? [],
+                          values: points.map((x) => x.diskRead),
                           format: (v) => rate(v),
+                          peakText: long && ((i) => rate(points[i]!.peak!.diskRead)),
                         },
                         {
                           key: 'write',
                           label: '写入',
                           color: SERIES.write,
-                          values: metrics.data?.map((x) => x.diskWrite) ?? [],
+                          values: points.map((x) => x.diskWrite),
                           format: (v) => rate(v),
+                          peakText: long && ((i) => rate(points[i]!.peak!.diskWrite)),
                         },
                       ]}
                     />

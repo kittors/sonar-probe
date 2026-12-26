@@ -103,6 +103,50 @@ CREATE TABLE IF NOT EXISTS metrics (
 
 CREATE INDEX IF NOT EXISTS idx_metrics_ts ON metrics(ts);
 
+/*
+ * 降采样后的长期历史。读写逻辑都在 history.ts。
+ *
+ * res 是桶宽（毫秒）：5 分钟和 1 小时两级放在一张表里，列完全一样，
+ * 分两张表只会让每次加列都要改两遍。带 _max 的是峰值，其余是按样本数加权的均值。
+ */
+CREATE TABLE IF NOT EXISTS metrics_rollup (
+  node_id        TEXT NOT NULL,
+  res            INTEGER NOT NULL,
+  ts             INTEGER NOT NULL,
+  samples        INTEGER NOT NULL,
+  cpu            REAL NOT NULL,
+  load1          REAL NOT NULL,
+  load5          REAL NOT NULL,
+  load15         REAL NOT NULL,
+  temp_c         REAL,
+  mem_used       INTEGER NOT NULL,
+  swap_used      INTEGER NOT NULL,
+  disk_used      INTEGER NOT NULL,
+  net_rx         INTEGER NOT NULL,
+  net_tx         INTEGER NOT NULL,
+  tcp_conns      INTEGER NOT NULL,
+  udp_conns      INTEGER NOT NULL,
+  processes      INTEGER NOT NULL,
+  disk_read      INTEGER NOT NULL,
+  disk_write     INTEGER NOT NULL,
+  cpu_max        REAL NOT NULL,
+  load1_max      REAL NOT NULL,
+  mem_used_max   INTEGER NOT NULL,
+  net_rx_max     INTEGER NOT NULL,
+  net_tx_max     INTEGER NOT NULL,
+  disk_read_max  INTEGER NOT NULL,
+  disk_write_max INTEGER NOT NULL,
+  PRIMARY KEY (node_id, res, ts)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_rollup_ts ON metrics_rollup(res, ts);
+
+/* 零散的进度标记：降采样收到了哪里、模拟数据清过没有 */
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS daily_traffic (
   node_id TEXT NOT NULL,
   day     TEXT NOT NULL,
@@ -481,6 +525,7 @@ CREATE TABLE IF NOT EXISTS deleted_nodes (
  */
 export const NODE_OWNED_TABLES = [
   'metrics',
+  'metrics_rollup',
   'daily_traffic',
   'service_traffic',
   'peer_traffic',
@@ -595,8 +640,6 @@ db.exec(`UPDATE users SET kind='user' WHERE kind='github'`);
  * 只会让人分不清哪台是真的。只删 source='sim' 的，agent 上报的数据一条不动。
  */
 export function purgeSimulatedData(): { nodes: number; rows: number } {
-  db.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
-
   const done = db.prepare("SELECT value FROM meta WHERE key='sim_purged_at'").get() as
     | { value: string }
     | undefined;
@@ -641,17 +684,6 @@ export function purgeSimulatedData(): { nodes: number; rows: number } {
   }
 
   return { nodes: simIds.length, rows };
-}
-
-/**
- * 只保留最近 N 小时的高频采样，避免库无限膨胀。
- *
- * 保留时长由面板设置决定（settings.metricRetentionHours），调用方负责传进来 ——
- * 这个模块被 settings.ts 依赖，反过来 import 它会成环。
- */
-export function pruneMetrics(retainHours = 26): void {
-  const cutoff = Date.now() - retainHours * 3600_000;
-  db.prepare('DELETE FROM metrics WHERE ts < ?').run(cutoff);
 }
 
 /**

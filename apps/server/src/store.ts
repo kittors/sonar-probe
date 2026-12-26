@@ -210,7 +210,7 @@ export function measuredCycleTraffic(nodeId: string): number {
 }
 
 /**
- * 历史指标。
+ * 短区间的历史指标，直接读原始采样。7 天和 30 天走 history.ts 的降采样数据。
  *
  * 点数上限固定在 720，超出就按步长抽稀 —— 前端画 24 小时曲线不需要 1440 个点，
  * 传过去只会让 JSON 变大、渲染变慢。

@@ -74,6 +74,24 @@ export interface Metric {
 }
 
 /**
+ * 曲线上的一个点。
+ *
+ * 短区间直接是原始采样；7 天和 30 天是降采样后的桶：ts 是桶的起点，
+ * 各项是均值，peak 是桶内峰值。累计流量、开机时长这类只增的计数做平均没有意义，不给。
+ */
+export interface MetricPoint extends Omit<Metric, 'netRxTotal' | 'netTxTotal' | 'uptime'> {
+  peak?: {
+    cpu: number;
+    load1: number;
+    memUsed: number;
+    netRx: number;
+    netTx: number;
+    diskRead: number;
+    diskWrite: number;
+  };
+}
+
+/**
  * 流量归因能不能用。
  *
  * 归因坏掉时排行榜只是空的，和"这台机器很闲"没有区别，所以单独说出来。

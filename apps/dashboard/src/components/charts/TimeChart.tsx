@@ -1,14 +1,26 @@
 import { useId, useMemo, useState } from 'react';
-import { areaPath, niceMax, niceMaxBytes, smoothPath, ticksOf, useMeasure } from './chart-utils';
-import { clockTime } from '../../lib/format';
+import {
+  areaPath,
+  gapThreshold,
+  nearestTime,
+  niceMax,
+  niceMaxBytes,
+  smoothPath,
+  splitByGap,
+  ticksOf,
+  timeTicks,
+  useMeasure,
+} from './chart-utils';
 
 export interface Series {
   key: string;
   label: string;
   color: string;
   values: number[];
-  /** tooltip 里怎么显示这个序列的值 */
-  format: (v: number) => string;
+  /** tooltip 里怎么显示这个序列的值。i 是采样点下标，换算过的序列可以用它取回原值 */
+  format: (v: number, i: number) => string;
+  /** 每个点代表一段时间的均值时，把那段时间里的峰值也写出来 */
+  peakText?: (i: number) => string;
 }
 
 interface Props {
@@ -23,6 +35,15 @@ interface Props {
   emptyHint?: string;
   /** 纵轴是字节量时按 1024 进制取整，刻度才对得上 bytes() 的显示 */
   byteScale?: boolean;
+  /**
+   * 横轴的固定起止（毫秒）。不给就从第一个点画到最后一个点。
+   *
+   * 长区间必须给：刚装上三天的机器选"30 天"，数据应该挤在右边十分之一，
+   * 而不是把三天拉满整张图、看起来像有一个月的历史。
+   */
+  domain?: [number, number];
+  /** 每个点代表多长一段时间。给了的话提示框写成区间 */
+  stepMs?: number;
 }
 
 const PAD = { top: 14, right: 10, bottom: 24, left: 48 };
@@ -32,6 +53,9 @@ const PAD = { top: 14, right: 10, bottom: 24, left: 48 };
  *
  * hover 时用一根垂直游标吸附到最近的采样点，而不是各条线各自找最近点 ——
  * 后者会出现"三条线的读数不在同一时刻"的错觉。
+ *
+ * 横轴按真实时刻定位，不按第几个点均分。均分的话，机器失联的那半天在图上根本不存在：
+ * 断线前后两个点紧挨着，曲线连续得像什么都没发生过。
  */
 export function TimeChart({
   series,
@@ -42,6 +66,8 @@ export function TimeChart({
   fill = false,
   emptyHint = '暂无数据',
   byteScale = false,
+  domain,
+  stepMs,
 }: Props) {
   const [ref, width] = useMeasure<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
@@ -57,26 +83,45 @@ export function TimeChart({
     return byteScale ? niceMaxBytes(m || 1) : niceMax(m || 1);
   }, [series, yMax, byteScale]);
 
-  const xOf = (i: number) => PAD.left + (n <= 1 ? innerW / 2 : (i / (n - 1)) * innerW);
+  const t0 = domain?.[0] ?? timestamps[0] ?? 0;
+  const t1 = domain?.[1] ?? timestamps[n - 1] ?? 0;
+  const xAt = (ts: number) => PAD.left + (t1 > t0 ? ((ts - t0) / (t1 - t0)) * innerW : innerW / 2);
+  const xOf = (i: number) => xAt(timestamps[i]!);
   const yOf = (v: number) => PAD.top + innerH - (Math.max(0, v) / top) * innerH;
+
+  const gap = useMemo(() => gapThreshold(timestamps), [timestamps]);
 
   const paths = useMemo(() => {
     if (width === 0 || n < 2) return [];
+    // 失联的那段断开，不连一条直线过去 —— 那等于替机器编了一段数据
+    const segments = splitByGap(timestamps, gap);
     return series.map((s) => {
-      const pts: Array<[number, number]> = s.values.map((v, i) => [xOf(i), yOf(v)]);
-      return { s, line: smoothPath(pts), area: areaPath(pts, PAD.top + innerH) };
+      const parts = segments.map(([from, to]) => {
+        const pts: Array<[number, number]> = [];
+        for (let i = from; i <= to; i++) pts.push([xOf(i), yOf(s.values[i] ?? 0)]);
+        // 前后都断开的孤点画不成线，给它一个圆头小点，不然这个采样就看不见了
+        if (pts.length === 1) {
+          const [x, y] = pts[0]!;
+          return { line: `M ${x} ${y} h 0.01`, area: '' };
+        }
+        return { line: smoothPath(pts), area: areaPath(pts, PAD.top + innerH) };
+      });
+      return {
+        s,
+        line: parts.map((p) => p.line).join(' '),
+        area: parts.map((p) => p.area).join(' '),
+      };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [series, width, n, top, innerW, innerH]);
+  }, [series, timestamps, width, top, innerW, innerH, t0, t1, gap]);
 
   const yTicks = ticksOf(top, 4);
 
-  // X 轴最多放 6 个时间标签，多了会挤在一起
-  const xTickIdx = useMemo(() => {
-    if (n < 2) return [];
-    const want = Math.min(6, n);
-    return Array.from({ length: want }, (_, i) => Math.round((i / (want - 1)) * (n - 1)));
-  }, [n]);
+  // 标签按宽度限量，多了会挤在一起
+  const xTicks = useMemo(
+    () => (n < 2 || innerW <= 0 ? [] : timeTicks(t0, t1, Math.min(8, Math.max(2, Math.floor(innerW / 62))))),
+    [n, t0, t1, innerW],
+  );
 
   function onMove(e: React.MouseEvent<HTMLDivElement>) {
     if (n < 2 || innerW <= 0) return;
@@ -87,7 +132,10 @@ export function TimeChart({
       setHover(null);
       return;
     }
-    setHover(Math.max(0, Math.min(n - 1, Math.round(ratio * (n - 1)))));
+    const at = t0 + ratio * (t1 - t0);
+    const i = nearestTime(timestamps, at);
+    // 指在断开的那段中间时不吸附：那里没有数据，硬报最近一个点的读数是误导
+    setHover(Math.abs(timestamps[i]! - at) > gap ? null : i);
   }
 
   const hoverX = hover != null ? xOf(hover) : 0;
@@ -152,18 +200,23 @@ export function TimeChart({
           })}
 
           {/* 横轴时间 */}
-          {xTickIdx.map((i) => (
-            <text
-              key={i}
-              x={xOf(i)}
-              y={height - 7}
-              textAnchor={i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}
-              className="tnum"
-              style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', fill: 'var(--ds-text-description)' }}
-            >
-              {clockTime(timestamps[i]!)}
-            </text>
-          ))}
+          {xTicks.map((t) => {
+            const x = xAt(t.ts);
+            // 贴着两端的标签向内对齐，不然会被裁掉半个字
+            const anchor = x < PAD.left + 14 ? 'start' : x > width - PAD.right - 14 ? 'end' : 'middle';
+            return (
+              <text
+                key={t.ts}
+                x={x}
+                y={height - 7}
+                textAnchor={anchor}
+                className="tnum"
+                style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', fill: 'var(--ds-text-description)' }}
+              >
+                {t.label}
+              </text>
+            );
+          })}
 
           {fill &&
             paths.map(({ s, area }) => (
@@ -227,13 +280,7 @@ export function TimeChart({
             className="ds-text-caption tnum text-ds-description"
             style={{ marginBottom: 5 }}
           >
-            {new Date(timestamps[hover]!).toLocaleString('zh-CN', {
-              month: '2-digit',
-              day: '2-digit',
-              hour: '2-digit',
-              minute: '2-digit',
-              hour12: false,
-            })}
+            {pointTime(timestamps[hover]!, stepMs)}
           </div>
           {series.map((s) => (
             <div
@@ -262,7 +309,13 @@ export function TimeChart({
                 className="ds-text-caption tnum"
                 style={{ fontWeight: 600, color: 'var(--ds-text-primary)' }}
               >
-                {s.format(s.values[hover] ?? 0)}
+                {s.format(s.values[hover] ?? 0, hover)}
+                {s.peakText && (
+                  <span className="text-ds-description" style={{ fontWeight: 400 }}>
+                    {' '}
+                    峰值 {s.peakText(hover)}
+                  </span>
+                )}
               </span>
             </div>
           ))}
@@ -270,4 +323,12 @@ export function TimeChart({
       )}
     </div>
   );
+}
+
+/** 提示框里的时刻。一个点代表一段时间时写成区间，免得被读成那一瞬间的值 */
+function pointTime(ts: number, stepMs?: number): string {
+  const hm = (t: number) =>
+    new Date(t).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const day = new Date(ts).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
+  return stepMs ? `${day} ${hm(ts)} – ${hm(ts + stepMs)}` : `${day} ${hm(ts)}`;
 }

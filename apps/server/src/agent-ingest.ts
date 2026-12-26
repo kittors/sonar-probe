@@ -101,7 +101,7 @@ export interface AgentReport {
  *
  * 改时区不会重算历史：已经写进 daily_traffic 的行仍按旧时区归属。
  * 换时区当天的那一格会有几个小时的偏差，之后恢复正常 —— 这是设置页里
- * 写明的取舍，重算历史需要逐条采样的原始时间戳，而那些早被 pruneMetrics 清掉了。
+ * 写明的取舍，重算历史需要逐条采样的原始时间戳，而那些一天多就清掉了。
  */
 function nowDay(ts = Date.now()): string {
   return dayKeyIn(getSettings().timezone, ts);

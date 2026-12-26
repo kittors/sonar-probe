@@ -137,6 +137,10 @@ export interface Settings {
   // —— 数据保留
   /** 高频采样保留多久。这张表最大，超过一天的明细基本没人回看 */
   metricRetentionHours: number;
+  /** 5 分钟一个点的历史保留多少天，7 天曲线读的是它 */
+  historyFineDays: number;
+  /** 1 小时一个点的历史保留多少天，30 天曲线读的是它。0 表示永久保留 */
+  historyCoarseDays: number;
   /** 审计日志保留多少天。0 表示永久保留 */
   auditRetentionDays: number;
   /**
@@ -199,6 +203,10 @@ export const DEFAULT_SETTINGS: Settings = {
   quotaWarnPercent: 80,
 
   metricRetentionHours: 26,
+  // 一台机器一天 288 行，留一个多月够回看上个周期
+  historyFineDays: 35,
+  // 一台机器一年不到 9000 行，留两年能和去年同期比
+  historyCoarseDays: 730,
   auditRetentionDays: 90,
   // 半年足够覆盖"上个季度这台机器在跑什么"这类回溯，再往前没人查
   trafficRetentionDays: 180,
@@ -290,6 +298,12 @@ export function sanitizeSettings(patch: Partial<Settings>, base: Settings = DEFA
     quotaWarnPercent: clampNum(p.quotaWarnPercent, base.quotaWarnPercent, 10, 100),
 
     metricRetentionHours: clampNum(p.metricRetentionHours, base.metricRetentionHours, 2, 720),
+    // 下限比曲线要用的区间各多一天：短于它，7 天 / 30 天曲线的左端会一直缺一块
+    historyFineDays: clampNum(p.historyFineDays, base.historyFineDays, 8, 730),
+    historyCoarseDays:
+      Number(p.historyCoarseDays ?? base.historyCoarseDays) === 0
+        ? 0
+        : clampNum(p.historyCoarseDays, base.historyCoarseDays, 31, 3650),
     auditRetentionDays: clampNum(p.auditRetentionDays, base.auditRetentionDays, 0, 3650),
     trafficRetentionDays: clampNum(p.trafficRetentionDays, base.trafficRetentionDays, 0, 3650),
 

@@ -75,6 +75,24 @@ export interface Metric {
   diskWrite: number;
 }
 
+/**
+ * 曲线上的一个点。
+ *
+ * 短区间直接是原始采样；7 天和 30 天是降采样后的桶：ts 是桶的起点，
+ * 各项是均值，peak 是桶内峰值。累计流量、开机时长这类只增的计数做平均没有意义，不给。
+ */
+export interface MetricPoint extends Omit<Metric, 'netRxTotal' | 'netTxTotal' | 'uptime'> {
+  peak?: {
+    cpu: number;
+    load1: number;
+    memUsed: number;
+    netRx: number;
+    netTx: number;
+    diskRead: number;
+    diskWrite: number;
+  };
+}
+
 /** 节点当前状态 = 静态画像 + 最新一条指标 + 在线判定。 */
 export interface NodeState extends NodeInfo {
   status: NodeStatus;
