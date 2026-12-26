@@ -6,7 +6,8 @@ import { useAuth } from '../lib/auth';
 import { reloadSettings } from '../lib/settings';
 import { CURRENCY_META, normalizeCurrency, type Currency } from '../lib/currency';
 import { ago, bytes } from '../lib/format';
-import { Alert, Chip, Field, FieldRow, SectionCard, Segmented, Skeleton } from '../components/ui';
+import { Alert, Checkbox, Chip, Field, FieldRow, SectionCard, Segmented, Skeleton } from '../components/ui';
+import { NotifyChannels } from '../components/NotifyChannels';
 import { Select } from '../components/Select';
 import { Tooltip } from '../components/Tooltip';
 import { IconInfo, IconRefresh } from '../components/icons';
@@ -108,6 +109,9 @@ export function AdminSettings() {
       <TrafficSection draft={draft} set={set} editable={editable} />
       <TimeSection draft={draft} set={set} editable={editable} options={loaded.options} />
       <ThresholdSection draft={draft} set={set} editable={editable} defaults={loaded.defaults} />
+      <AlertSection draft={draft} set={set} editable={editable} defaults={loaded.defaults} />
+      {/* 渠道要 settings:manage 才读得到：推给谁、经过哪个地址，不是给所有人看的 */}
+      {editable && <NotifyChannels />}
       <RetentionSection draft={draft} set={set} editable={editable} />
       <PanelSection draft={draft} set={set} editable={editable} />
 
@@ -622,7 +626,7 @@ function ThresholdSection({
 }: SectionProps & { defaults: PanelSettings }) {
   return (
     <SectionCard
-      title="状态与告警"
+      title="状态与阈值"
       subtitle="机器什么时候算离线、什么时候标成告警、什么时候提醒续费"
     >
       <FieldRow>
@@ -704,6 +708,85 @@ function ThresholdSection({
             editable={editable}
             defaultValue={defaults.quotaWarnPercent}
             hint="周期流量用到配额的这个比例就标成接近配额"
+          />
+        </FieldRow>
+      </div>
+    </SectionCard>
+  );
+}
+
+// ————————————————————————————————————————————————————————
+// 告警
+// ————————————————————————————————————————————————————————
+
+function AlertSection({
+  draft,
+  set,
+  editable,
+  defaults,
+}: SectionProps & { defaults: PanelSettings }) {
+  // 服务端就是按这几档提醒的：设置里的那条线，加上固定的 95% 和 100%
+  const quotaSteps = [draft.quotaWarnPercent, ...[95, 100].filter((p) => p > draft.quotaWarnPercent)];
+  const expirySteps = [draft.expiryWarnDays, ...[3, 1].filter((d) => d < draft.expiryWarnDays)];
+
+  const items: Array<{ key: 'alertOffline' | 'alertDisk' | 'alertQuota' | 'alertForecast' | 'alertExpiry'; label: string; hint: string }> = [
+    { key: 'alertOffline', label: '机器离线与恢复', hint: '离线说一次，回来再说一次' },
+    { key: 'alertDisk', label: '磁盘', hint: `超过 ${draft.diskWarnPercent}% 时告警，回落 5 个百分点才算恢复` },
+    {
+      key: 'alertQuota',
+      label: '流量配额',
+      hint: `本周期用到 ${quotaSteps.map((p) => `${p}%`).join('、')} 时各提醒一次`,
+    },
+    {
+      key: 'alertForecast',
+      label: '配额预计提前用完',
+      hint: '按近几天的速度撑不到重置日，每个周期提醒一次',
+    },
+    {
+      key: 'alertExpiry',
+      label: '到期',
+      hint: `还剩 ${expirySteps.join('、')} 天和到期之后各提醒一次`,
+    },
+  ];
+
+  return (
+    <SectionCard title="告警" subtitle="哪些事要主动告诉你。流量管理里设的阈值规则也走同一条路">
+      <div style={{ display: 'grid', gap: 14, gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))' }}>
+        {items.map((it) => (
+          <Checkbox
+            key={it.key}
+            checked={draft[it.key]}
+            onChange={(v) => set(it.key, v)}
+            disabled={!editable}
+            label={it.label}
+            hint={it.hint}
+          />
+        ))}
+      </div>
+
+      <div style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid var(--ds-border)' }}>
+        <FieldRow>
+          <NumberField
+            label="离线多久才告警"
+            value={draft.alertOfflineMinutes}
+            onChange={(v) => set('alertOfflineMinutes', v)}
+            suffix="分钟"
+            min={1}
+            max={1440}
+            editable={editable}
+            defaultValue={defaults.alertOfflineMinutes}
+            hint="和上面的「离线判定」是两回事：页面可以几十秒就变灰，重启一次就把人叫醒则没必要"
+          />
+          <NumberField
+            label="重复告警间隔"
+            value={draft.alertCooldownMinutes}
+            onChange={(v) => set('alertCooldownMinutes', v)}
+            suffix="分钟"
+            min={0}
+            max={1440}
+            editable={editable}
+            defaultValue={defaults.alertCooldownMinutes}
+            hint="同一台机器反复掉线时，两次告警至少隔这么久"
           />
         </FieldRow>
       </div>

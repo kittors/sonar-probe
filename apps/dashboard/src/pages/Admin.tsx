@@ -1027,6 +1027,10 @@ const ACTION_LABEL: Record<string, { text: string; color: string }> = {
   'user.kick': { text: '踢下线', color: 'var(--color-warn)' },
   'alert.create': { text: '建阈值', color: 'var(--color-brand)' },
   'alert.delete': { text: '删阈值', color: 'var(--color-warn)' },
+  'notify.create': { text: '加推送', color: 'var(--color-brand)' },
+  'notify.update': { text: '改推送', color: 'var(--color-warn)' },
+  'notify.delete': { text: '删推送', color: 'var(--color-warn)' },
+  'notify.test': { text: '测推送', color: 'var(--ds-text-description)' },
 };
 
 function AuditTab() {
@@ -1334,7 +1338,7 @@ function RuleComposer({
         {compare === 'quota'
           ? '按配额百分比更省心 —— 换套餐时不用回来改阈值。没设配额的机器会被跳过。'
           : '按绝对量适合不限量但你自己想控制成本的机器。'}
-        {' 同一条规则在同一周期内只提醒一次，不会刷屏。'}
+        {' 每台机器在同一周期内只提醒一次。提醒进事件流，也发到「通用设置 → 告警推送」里的渠道。'}
       </p>
     </SectionCard>
   );
@@ -1355,7 +1359,7 @@ function RuleRow({
 
   const desc =
     rule.compare === 'quota'
-      ? `${rule.scope === 'day' ? '当日' : '本月'}流量达到配额的 ${rule.threshold}%`
+      ? `${rule.scope === 'day' ? '当日' : '本周期'}流量达到配额的 ${rule.threshold}%`
       : `${rule.scope === 'day' ? '当日' : '本月'}流量超过 ${bytes(rule.threshold, 0)}`;
 
   return (

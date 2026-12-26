@@ -18,7 +18,9 @@
 import { db } from './db.js';
 import { isValidTimezone } from './tz.js';
 
-export { civilDateIn, dayKeyIn, dayStartIn, isValidTimezone, monthKeyIn, COMMON_TIMEZONES } from './tz.js';
+export {
+  civilDateIn, dayKeyIn, dayStartIn, isValidTimezone, monthKeyIn, stampIn, COMMON_TIMEZONES,
+} from './tz.js';
 
 // ————————————————————————————————————————————————————————
 // 币种
@@ -134,6 +136,24 @@ export interface Settings {
   /** 周期流量用到配额的百分之多少开始提醒 */
   quotaWarnPercent: number;
 
+  // —— 告警。推送渠道不在这里：它带凭据，单独存在 notify_channels 表
+  /** 机器离线与恢复 */
+  alertOffline: boolean;
+  /**
+   * 离线多久才告警，分钟。
+   *
+   * 和 offlineAfterSeconds 分开：页面上晚几秒变灰无所谓，越快越好；
+   * 而把人叫醒的门槛得高得多，机器重启一次、线路抖一下都不该响。
+   */
+  alertOfflineMinutes: number;
+  alertDisk: boolean;
+  alertQuota: boolean;
+  /** 按近几天的速度，配额会在周期结束前用完 */
+  alertForecast: boolean;
+  alertExpiry: boolean;
+  /** 同一件事反复发生时，两次告警至少隔多久，分钟。0 = 不限 */
+  alertCooldownMinutes: number;
+
   // —— 数据保留
   /** 高频采样保留多久。这张表最大，超过一天的明细基本没人回看 */
   metricRetentionHours: number;
@@ -201,6 +221,14 @@ export const DEFAULT_SETTINGS: Settings = {
 
   expiryWarnDays: 7,
   quotaWarnPercent: 80,
+
+  alertOffline: true,
+  alertOfflineMinutes: 3,
+  alertDisk: true,
+  alertQuota: true,
+  alertForecast: true,
+  alertExpiry: true,
+  alertCooldownMinutes: 30,
 
   metricRetentionHours: 26,
   // 一台机器一天 288 行，留一个多月够回看上个周期
@@ -296,6 +324,14 @@ export function sanitizeSettings(patch: Partial<Settings>, base: Settings = DEFA
 
     expiryWarnDays: clampNum(p.expiryWarnDays, base.expiryWarnDays, 1, 365),
     quotaWarnPercent: clampNum(p.quotaWarnPercent, base.quotaWarnPercent, 10, 100),
+
+    alertOffline: bool(p.alertOffline, base.alertOffline),
+    alertOfflineMinutes: clampNum(p.alertOfflineMinutes, base.alertOfflineMinutes, 1, 1440),
+    alertDisk: bool(p.alertDisk, base.alertDisk),
+    alertQuota: bool(p.alertQuota, base.alertQuota),
+    alertForecast: bool(p.alertForecast, base.alertForecast),
+    alertExpiry: bool(p.alertExpiry, base.alertExpiry),
+    alertCooldownMinutes: clampNum(p.alertCooldownMinutes, base.alertCooldownMinutes, 0, 1440),
 
     metricRetentionHours: clampNum(p.metricRetentionHours, base.metricRetentionHours, 2, 720),
     // 下限比曲线要用的区间各多一天：短于它，7 天 / 30 天曲线的左端会一直缺一块

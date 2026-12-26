@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
 const DB_PATH = process.env.SONAR_DB ?? resolve(process.cwd(), 'data/sonar.db');
@@ -9,6 +9,22 @@ mkdirSync(dirname(DB_PATH), { recursive: true });
 export const db = new DatabaseSync(DB_PATH);
 
 db.exec(`PRAGMA journal_mode = WAL;`);
+
+/*
+ * 库文件只许属主读写。
+ *
+ * 里面有会话、密码哈希，现在又多了告警渠道的 bot token 和 webhook 地址。
+ * SQLite 按 umask 建文件，多数机器上落下来就是 0644 —— 同机任何一个账号都能读走。
+ * -wal 和 -shm 新建时会跟随主文件的权限，但升级上来的旧文件要一起改。
+ */
+for (const suffix of ['', '-wal', '-shm']) {
+  try {
+    chmodSync(DB_PATH + suffix, 0o600);
+  } catch {
+    // 内存库没有文件；挂载成不支持权限位的文件系统也不该让面板起不来
+  }
+}
+
 db.exec(`PRAGMA synchronous = NORMAL;`);
 db.exec(`PRAGMA foreign_keys = ON;`);
 
@@ -473,6 +489,58 @@ CREATE TABLE IF NOT EXISTS traffic_rules (
 
 CREATE INDEX IF NOT EXISTS idx_traffic_rules_node ON traffic_rules(node_id);
 
+/*
+ * 告警的状态。一件事一行，key 就是"什么事、哪台机器、哪个周期"。
+ *
+ * 必须落库：放在内存里，面板每重启一次就会把正在持续的告警重新推一轮。
+ */
+CREATE TABLE IF NOT EXISTS alert_states (
+  key           TEXT PRIMARY KEY,
+  node_id       TEXT NOT NULL,
+  kind          TEXT NOT NULL,
+  active        INTEGER NOT NULL DEFAULT 0,
+  -- 这一次是从什么时候开始的
+  since         INTEGER NOT NULL DEFAULT 0,
+  -- 这一次有没有通知过。只有通知过的才发恢复
+  notified      INTEGER NOT NULL DEFAULT 0,
+  -- 已经通知到哪一档（配额 80 / 95 / 100，到期 7 天 / 3 天 / 1 天 / 已过期）
+  rank          INTEGER NOT NULL DEFAULT 0,
+  last_notified INTEGER NOT NULL DEFAULT 0,
+  updated_at    INTEGER NOT NULL DEFAULT 0
+);
+
+/*
+ * 告警推送渠道。
+ *
+ * config 里有 bot token、webhook 地址这类凭据，所以单独一张表，不放进 settings：
+ * 设置的读接口会原样返回全部内容，改动还会把新值写进审计日志。
+ */
+CREATE TABLE IF NOT EXISTS notify_channels (
+  id            TEXT PRIMARY KEY,
+  kind          TEXT NOT NULL,
+  name          TEXT NOT NULL,
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  config        TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  last_ok_at    INTEGER NOT NULL DEFAULT 0,
+  last_error    TEXT NOT NULL DEFAULT '',
+  last_error_at INTEGER NOT NULL DEFAULT 0,
+  -- 连续失败次数与下次可以再试的时刻。退避按渠道算，不按消息算
+  fail_count    INTEGER NOT NULL DEFAULT 0,
+  next_at       INTEGER NOT NULL DEFAULT 0
+);
+
+/* 发件箱。告警先落在这里再发，网络断了、面板重启了都不会丢 */
+CREATE TABLE IF NOT EXISTS notify_outbox (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel_id TEXT NOT NULL,
+  notes      TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_outbox_channel ON notify_outbox(channel_id, id);
+
 CREATE TABLE IF NOT EXISTS events (
   id      TEXT PRIMARY KEY,
   node_id TEXT,
@@ -536,6 +604,7 @@ export const NODE_OWNED_TABLES = [
   'ssh_observed_keys',
   // 只删挂在这台机器上的；node_id 为空的全局规则不受影响
   'traffic_rules',
+  'alert_states',
 ] as const;
 
 /**

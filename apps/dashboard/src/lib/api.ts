@@ -308,6 +308,23 @@ export const api = {
 
   refreshRates: () => req<RatesPayload>('/api/settings/rates/refresh', { method: 'POST' }),
 
+  // —— 告警推送
+
+  notifyChannels: () => req<NotifyChannel[]>('/api/notify/channels'),
+
+  createNotifyChannel: (body: ChannelInput) =>
+    req<NotifyChannel>('/api/notify/channels', { method: 'POST', body: JSON.stringify(body) }),
+
+  updateNotifyChannel: (id: string, body: ChannelInput) =>
+    req<NotifyChannel>(`/api/notify/channels/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+
+  deleteNotifyChannel: (id: string) =>
+    req<{ ok: boolean }>(`/api/notify/channels/${id}`, { method: 'DELETE' }),
+
+  /** 没送到也是 200，原因在 error 里 */
+  testNotifyChannel: (id: string) =>
+    req<{ ok: boolean; error: string }>(`/api/notify/channels/${id}/test`, { method: 'POST' }),
+
   // —— SSH
 
   sshKeys: () => req<SshKey[]>('/api/ssh/keys'),
@@ -509,6 +526,16 @@ export interface PanelSettings {
   expiryWarnDays: number;
   quotaWarnPercent: number;
 
+  alertOffline: boolean;
+  /** 离线多久才告警，分钟。和 offlineAfterSeconds（页面上变灰）是两回事 */
+  alertOfflineMinutes: number;
+  alertDisk: boolean;
+  alertQuota: boolean;
+  alertForecast: boolean;
+  alertExpiry: boolean;
+  /** 同一件事反复发生时，两次告警至少隔多久，分钟 */
+  alertCooldownMinutes: number;
+
   metricRetentionHours: number;
   /** 5 分钟一个点的历史，天 */
   historyFineDays: number;
@@ -517,6 +544,35 @@ export interface PanelSettings {
   auditRetentionDays: number;
   /** 归因明细（按服务、按对端）保留多少天。日流量总账不受它影响 */
   trafficRetentionDays: number;
+}
+
+/** 推送渠道。凭据服务端不会发回来，只有末尾几位（xxxHint） */
+export interface NotifyChannel {
+  id: string;
+  kind: 'telegram' | 'webhook';
+  name: string;
+  enabled: boolean;
+  lastOkAt: number;
+  lastError: string;
+  lastErrorAt: number;
+  /** 还压着几批没送出去 */
+  pending: number;
+  telegram?: { tokenHint: string; chatId: string; threadId: string; apiBase: string };
+  webhook?: { urlHint: string; hasAuthorization: boolean; template: string };
+}
+
+/** 凭据类字段留空 = 保持原值；authorization 传 null = 清除 */
+export interface ChannelInput {
+  kind?: NotifyChannel['kind'];
+  name?: string;
+  enabled?: boolean;
+  token?: string;
+  chatId?: string;
+  threadId?: string;
+  apiBase?: string;
+  url?: string;
+  authorization?: string | null;
+  template?: string;
 }
 
 export interface RatesPayload {

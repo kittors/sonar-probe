@@ -92,6 +92,17 @@ function offsetAt(timezone: string, ts: number): number {
   return asUtc - Math.floor(ts / 1000) * 1000;
 }
 
+/** 月-日 时:分，给推送出去的文字用。收到告警的人要对得上自己的表 */
+export function stampIn(timezone: string, ts: number): string {
+  let shifted = ts;
+  try {
+    shifted = ts + offsetAt(timezone, ts);
+  } catch {
+    // 同 dayKeyIn：只为防备 ICU 数据被裁剪的运行环境
+  }
+  return new Date(shifted).toISOString().slice(5, 16).replace('T', ' ');
+}
+
 /**
  * 某一天在指定时区的零点是哪个时刻。
  *

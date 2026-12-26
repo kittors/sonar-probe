@@ -1,4 +1,18 @@
 import { consume, retryAfter } from './ratelimit.js';
+import { ongoingAlerts, runAlertCycle } from './alerts.js';
+import {
+  ChannelError,
+  createChannel,
+  deleteChannel,
+  enqueueNotes,
+  flushOutbox,
+  getChannel,
+  listChannels,
+  testChannel,
+  updateChannel,
+  type ChannelInput,
+  type ChannelView,
+} from './notify.js';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
@@ -168,9 +182,7 @@ import {
 import {
   createTrafficRule,
   deleteTrafficRule,
-  evaluateTrafficRules,
   listTrafficRules,
-  markFired,
   setTrafficRuleEnabled,
   trafficLedger,
   type RuleCompare,
@@ -2626,6 +2638,100 @@ app.post(
 );
 
 // ————————————————————————————————————————————————————————
+// 告警推送渠道
+//
+// 读也要 settings:manage，不像其他设置那样有 settings:view 就行：
+// 凭据虽然已经打码，但推给谁、经过哪个地址，本身就不是给所有人看的。
+// ————————————————————————————————————————————————————————
+
+/** 审计里只写改了哪个渠道，不写改成了什么 —— 那里面就是凭据 */
+function auditChannel(req: FastifyRequest, action: string, channel: ChannelView): void {
+  audit({
+    userId: req.auth!.user.id,
+    sessionId: req.auth!.sessionId,
+    action,
+    target: channel.name,
+    detail: `${channel.kind} ${channel.enabled ? '启用' : '停用'}`,
+    ip: ip(req),
+    userAgent: ua(req),
+  });
+}
+
+function channelFailure(reply: FastifyReply, err: unknown) {
+  if (err instanceof ChannelError) return reply.code(err.status).send({ error: err.message });
+  throw err;
+}
+
+app.get('/api/notify/channels', { preHandler: requireCap('settings:manage') }, async () => listChannels());
+
+app.post<{ Body: ChannelInput }>(
+  '/api/notify/channels',
+  { preHandler: requireCap('settings:manage') },
+  async (req, reply) => {
+    try {
+      const channel = createChannel(req.body ?? {});
+      if (channel.enabled) enqueueNotes(ongoingAlerts(), channel.id);
+      auditChannel(req, 'notify.create', channel);
+      return reply.code(201).send(getChannel(channel.id));
+    } catch (err) {
+      return channelFailure(reply, err);
+    }
+  },
+);
+
+app.patch<{ Params: { id: string }; Body: ChannelInput }>(
+  '/api/notify/channels/:id',
+  { preHandler: requireCap('settings:manage') },
+  async (req, reply) => {
+    try {
+      const before = getChannel(req.params.id);
+      const channel = updateChannel(req.params.id, req.body ?? {});
+      if (channel.enabled && !before?.enabled) enqueueNotes(ongoingAlerts(), channel.id);
+      auditChannel(req, 'notify.update', channel);
+      return getChannel(channel.id);
+    } catch (err) {
+      return channelFailure(reply, err);
+    }
+  },
+);
+
+app.delete<{ Params: { id: string } }>(
+  '/api/notify/channels/:id',
+  { preHandler: requireCap('settings:manage') },
+  async (req, reply) => {
+    const channel = getChannel(req.params.id);
+    if (!channel || !deleteChannel(channel.id)) {
+      return reply.code(404).send({ error: '这个渠道已经不在了' });
+    }
+    auditChannel(req, 'notify.delete', channel);
+    return { ok: true };
+  },
+);
+
+/** 发测试。失败也回 200：接口本身跑通了，结果是"没送到"，原因在 error 里 */
+app.post<{ Params: { id: string } }>(
+  '/api/notify/channels/:id/test',
+  { preHandler: requireCap('settings:manage') },
+  async (req, reply) => {
+    const key = `notify-test:${req.auth!.user.id}`;
+    if (!consume(key, 10, 60_000)) {
+      return reply
+        .code(429)
+        .header('retry-after', String(retryAfter(key, 60_000)))
+        .send({ error: '测试得太频繁了，过一会儿再试' });
+    }
+    try {
+      const result = await testChannel(req.params.id);
+      const channel = getChannel(req.params.id);
+      if (channel) auditChannel(req, 'notify.test', channel);
+      return { ok: result.ok, error: result.ok ? '' : result.error, channel };
+    } catch (err) {
+      return channelFailure(reply, err);
+    }
+  },
+);
+
+// ————————————————————————————————————————————————————————
 // 采集端上报
 //
 // 这几个接口不走用户会话，用独立的 agent token 认证。
@@ -2987,26 +3093,27 @@ setInterval(() => {
   void refreshRatesIfStale();
 }, 3600_000);
 
-// 流量阈值检查。频率不用高 —— 日/月用量不会在几秒内跨过阈值
+/*
+ * 告警。
+ *
+ * 判定和发送分成两步：判定是同步的，把要说的话连同状态一起落库；发送走网络，
+ * 慢了、断了都只影响发件箱，不会拖住判定，也不会丢。
+ */
 setInterval(() => {
   try {
-    for (const breach of evaluateTrafficRules()) {
-      markFired(breach.rule.id);
-      const pct = breach.percent.toFixed(0);
-      const ev = logEvent(
-        breach.nodeId,
-        'warn',
-        'traffic',
-        breach.rule.compare === 'quota'
-          ? `${breach.nodeName} 本${breach.rule.scope === 'day' ? '日' : '月'}流量已达配额的 ${pct}%`
-          : `${breach.nodeName} 本${breach.rule.scope === 'day' ? '日' : '月'}流量超过设定阈值（${pct}%）`,
-      );
-      broadcast(() => ({ type: 'event', event: ev }));
-    }
+    for (const ev of runAlertCycle()) broadcast(() => ({ type: 'event', event: ev }));
   } catch (err) {
-    app.log.error({ err }, 'traffic rule check failed');
+    app.log.error({ err }, 'alert check failed');
   }
-}, 30_000);
+  void flushOutbox()
+    .then((failures) => {
+      if (failures === 0) return;
+      // 事件流所有人都看得到，这里只说有事，原因留给有设置权限的人去设置页看
+      const ev = logEvent(null, 'error', 'notify', '有告警没能推送出去，到「通用设置 → 告警推送」查看原因');
+      broadcast(() => ({ type: 'event', event: ev }));
+    })
+    .catch((err) => app.log.error({ err }, 'alert delivery failed'));
+}, 15_000);
 
 const ALERT_TEMPLATES = [
   { level: 'warn' as const, kind: 'load', msg: (n: string) => `${n} 1 分钟负载持续高于核心数` },

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { db } from './db.js';
 import { dayKeyIn, getSettings, monthKeyIn, trafficTotal } from './settings.js';
 import { listNodeStates } from './store.js';
+import type { NodeState } from './types.js';
 
 /**
  * 流量阈值
@@ -52,7 +53,7 @@ function rowToRule(r: Record<string, unknown>): TrafficRule {
 export function listTrafficRules(nodeId?: string): TrafficRule[] {
   const rows = nodeId
     ? db
-        .prepare('SELECT * FROM traffic_rules WHERE node_id IN (?, "") ORDER BY created_at DESC')
+        .prepare("SELECT * FROM traffic_rules WHERE node_id IN (?, '') ORDER BY created_at DESC")
         .all(nodeId)
     : db.prepare('SELECT * FROM traffic_rules ORDER BY created_at DESC').all();
   return (rows as Array<Record<string, unknown>>).map(rowToRule);
@@ -144,54 +145,44 @@ export interface RuleBreach {
   nodeName: string;
   used: number;
   limit: number;
-  percent: number;
+  /** 属于哪个周期。同一条规则、同一台机器、同一个周期只提醒一次 */
+  period: string;
 }
 
 /**
- * 检查所有规则，返回当前越界的那些。
+ * 检查所有规则，返回此刻越界的全部机器。
  *
- * 同一条规则在同一个周期内只报一次：day 规则一天一次，month 规则一个月一次。
- * 不做这个抑制的话，一旦超阈值就会每个 tick 刷一条告警，事件流直接被淹。
+ * 这里只回答"现在越界了吗"，不管提醒过没有 —— 去重在 alerts.ts，按
+ * (规则, 机器, 周期) 记。以前是拿规则上唯一的 last_fired 去重，于是一条
+ * 对全部机器生效的规则，A 机触发之后，同周期里 B 机再越界就一声不吭。
  */
-export function evaluateTrafficRules(): RuleBreach[] {
-  const rules = listTrafficRules().filter((r) => r.enabled);
-  if (rules.length === 0) return [];
-
-  const nodes = listNodeStates();
+export function evaluateTrafficRules(nodes: NodeState[] = listNodeStates()): RuleBreach[] {
   const breaches: RuleBreach[] = [];
-  const now = Date.now();
 
-  for (const rule of rules) {
-    const targets = rule.nodeId ? nodes.filter((n) => n.id === rule.nodeId) : nodes;
+  for (const rule of listTrafficRules()) {
+    if (!rule.enabled) continue;
+    for (const node of nodes) {
+      if (rule.nodeId && node.id !== rule.nodeId) continue;
+      // 没设配额的机器无从谈起百分比，跳过
+      if (rule.compare === 'quota' && node.trafficQuota <= 0) continue;
 
-    for (const node of targets) {
-      const { total } = usageOf(node.id, rule.scope);
-
-      let limit: number;
-      if (rule.compare === 'quota') {
-        // 没设配额的机器无从谈起百分比，跳过
-        if (node.trafficQuota <= 0) continue;
-        limit = (node.trafficQuota * rule.threshold) / 100;
-      } else {
-        limit = rule.threshold;
-      }
-
-      if (limit <= 0 || total < limit) continue;
-
-      // 同周期内已经报过就不再报
-      if (rule.lastFired > 0) {
-        const firedKey = rule.scope === 'day' ? dayKey(rule.lastFired) : monthPrefix(rule.lastFired);
-        const nowKey = rule.scope === 'day' ? dayKey(now) : monthPrefix(now);
-        if (firedKey === nowKey) continue;
-      }
+      /*
+       * 配额是按账单周期给的，所以"用到配额的 80%"要跟卡片上那条进度条同一个口径：
+       * 从重置日算起，并计入人工校准。只有绝对量的月规则按自然月算。
+       */
+      const byCycle = rule.compare === 'quota' && rule.scope === 'month';
+      const used = byCycle ? node.trafficUsed : usageOf(node.id, rule.scope).total;
+      const limit =
+        rule.compare === 'quota' ? (node.trafficQuota * rule.threshold) / 100 : rule.threshold;
+      if (limit <= 0 || used < limit) continue;
 
       breaches.push({
         rule,
         nodeId: node.id,
         nodeName: node.name,
-        used: total,
+        used,
         limit,
-        percent: (total / limit) * 100,
+        period: rule.scope === 'day' ? dayKey() : byCycle ? node.cycleStart : monthPrefix(),
       });
     }
   }
