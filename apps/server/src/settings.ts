@@ -18,7 +18,7 @@
 import { db } from './db.js';
 import { isValidTimezone } from './tz.js';
 
-export { civilDateIn, dayKeyIn, isValidTimezone, monthKeyIn, COMMON_TIMEZONES } from './tz.js';
+export { civilDateIn, dayKeyIn, dayStartIn, isValidTimezone, monthKeyIn, COMMON_TIMEZONES } from './tz.js';
 
 // ————————————————————————————————————————————————————————
 // 币种

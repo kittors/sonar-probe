@@ -5,7 +5,7 @@ import { api } from '../lib/api';
 import { dropLiveNode, useAsync, useLiveNode } from '../lib/live';
 import { useAuth } from '../lib/auth';
 import { trafficDirectionLabel, useSettings } from '../lib/settings';
-import type { BlockRule, NodeState, PeerTraffic } from '../lib/types';
+import type { BlockRule, NodeState, PeerTraffic, TrafficForecast } from '../lib/types';
 import {
   ago,
   bytes,
@@ -1017,14 +1017,11 @@ function QuotaBar({ node }: { node: NodeState }) {
    *
    * 90% 以上是"随时可能超"，85% 才警告有点晚；
    * 但只看百分比会误判——周期刚开始用了 30% 其实很危险，
-   * 所以再叠一条：流量进度显著快于时间进度就提前示警。
+   * 所以再叠一条：按近几天的速度撑不到周期结束，就提前示警。
    */
-  const overspeed = timePct > 8 && pct > timePct + 25;
-  const level = pct >= 95 ? 'critical' : pct >= 85 ? 'danger' : pct >= 70 || overspeed ? 'warn' : 'ok';
-
-  // 按当前速度推算够不够用到周期结束
-  const projected = timePct > 3 ? (node.trafficUsed / timePct) * 100 : 0;
-  const willExceed = projected > node.trafficQuota * 1.02;
+  const forecast = node.forecast;
+  const over = forecast?.state === 'over';
+  const level = pct >= 95 ? 'critical' : pct >= 85 ? 'danger' : pct >= 70 || over ? 'warn' : 'ok';
 
   return (
     <div className="ds-quota" data-level={level}>
@@ -1065,16 +1062,37 @@ function QuotaBar({ node }: { node: NodeState }) {
 
       <div className="ds-quota-foot">
         <span className="ds-text-caption ds-quota-pct tnum">{pct.toFixed(1)}%</span>
-        {willExceed && level !== 'ok' && (
-          <span className="ds-text-caption ds-quota-warn">
-            按当前速度，周期结束约需 {bytes(projected, 0)} —— 会超出配额
-          </span>
-        )}
-        {!willExceed && node.trafficOffset !== 0 && (
+        {forecast && <ForecastNote forecast={forecast} cycleEnd={end} />}
+        {!over && node.trafficOffset !== 0 && (
           <span className="ds-text-caption text-ds-description">含人工校准</span>
         )}
       </div>
     </div>
+  );
+}
+
+/** 按近几天的速度推算的结论。算法在服务端（forecast.ts），和卡片上那句是同一个来源 */
+function ForecastNote({ forecast, cycleEnd }: { forecast: TrafficForecast; cycleEnd: number }) {
+  if (forecast.state === 'exceeded') {
+    return <span className="ds-text-caption ds-quota-warn">已超出配额</span>;
+  }
+  if (forecast.state === 'insufficient') {
+    return <span className="ds-text-caption text-ds-description">数据不足一天，暂不预测哪天用完</span>;
+  }
+  const speed = `近几天平均每天 ${bytes(forecast.perDay)}`;
+  if (forecast.state === 'over') {
+    const early = Math.floor((cycleEnd - forecast.exhaustAt) / 86_400_000);
+    return (
+      <span className="ds-text-caption ds-quota-warn">
+        {speed}，预计 {monthDay(forecast.exhaustDay)} 用完
+        {early >= 1 ? `，比重置早 ${early} 天` : ''}；撑到周期结束约需 {bytes(forecast.projected)}
+      </span>
+    );
+  }
+  return (
+    <span className="ds-text-caption text-ds-description">
+      {speed}，周期结束时约用到 {bytes(forecast.projected)}
+    </span>
   );
 }
 

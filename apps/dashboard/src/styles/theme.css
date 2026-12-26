@@ -2437,6 +2437,24 @@ html[data-theme='dark'] {
     color: var(--ds-text-disabled);
   }
 
+  /* 流量条下面那行：左边周期起止，右边预测。左缘和进度条对齐 */
+  .ds-node-forecast {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 6px 0 0 42px;
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: nowrap;
+    color: var(--ds-text-description);
+  }
+  .ds-node-forecast [data-tone='warn'] {
+    color: color-mix(in srgb, var(--color-warn) 85%, var(--ds-text-primary));
+  }
+  .ds-node-forecast [data-tone='danger'] {
+    color: color-mix(in srgb, var(--color-danger) 85%, var(--ds-text-primary));
+  }
+
   .ds-node-foot {
     display: flex;
     align-items: center;

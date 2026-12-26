@@ -6,8 +6,10 @@
  */
 
 import type { AttributionInfo } from './attribution.js';
+import type { TrafficForecast } from './forecast.js';
 
 export type { AttributionInfo } from './attribution.js';
+export type { TrafficForecast } from './forecast.js';
 
 export type NodeStatus = 'online' | 'offline' | 'warning';
 
@@ -110,6 +112,8 @@ export interface NodeState extends NodeInfo {
   /** 本流量周期起止，YYYY-MM-DD，左闭右开 */
   cycleStart: string;
   cycleEnd: string;
+  /** 配额用量预测。不限量的机器为 null */
+  forecast: TrafficForecast | null;
   /** 归因状态。null = 没有资格下结论（没报过数据），或者没有查看归因的权限 */
   attribution: AttributionInfo | null;
 }

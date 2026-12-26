@@ -1,10 +1,12 @@
 import { attributionOf } from './attribution.js';
 import { db } from './db.js';
 import { cycleRange } from './billing.js';
+import { FORECAST_DAYS, forecastTraffic } from './forecast.js';
 import { convert, effectiveRates } from './rates.js';
 import {
   CURRENCIES as SUPPORTED_CURRENCIES,
   dayKeyIn,
+  dayStartIn,
   getSettings,
   monthKeyIn,
   normalizeCurrency,
@@ -96,6 +98,16 @@ export function listNodeStates(): NodeState[] {
   // 整批机器共用一次设置读取 —— 这个函数每个 tick 都跑，
   // 每台机器都去问一遍设置纯属浪费（getSettings 有缓存，但循环里调仍是白开销）
   const settings = getSettings();
+  const tz = settings.timezone;
+  const now = Date.now();
+
+  // 预测用的速度窗口：近几个完整天加今天。日流量按天分桶，窗口只能从某天零点起算
+  const rateFrom = dayKeyIn(tz, now - FORECAST_DAYS * 86_400_000);
+  const rateFromTs = dayStartIn(tz, rateFrom);
+  const recent = db.prepare(
+    `SELECT ${trafficSumSql(settings.trafficDirection)} AS total
+     FROM daily_traffic WHERE node_id=? AND day >= ?`,
+  );
 
   return rows.map((row) => {
     const info = rowToNodeInfo(row);
@@ -110,6 +122,7 @@ export function listNodeStates(): NodeState[] {
     const measured = measuredCycleTraffic(info.id);
     const offset =
       (row.traffic_offset_cycle as string) === cycle.start ? (row.traffic_offset as number) : 0;
+    const trafficUsed = Math.max(0, measured + offset);
 
     return {
       ...info,
@@ -118,11 +131,20 @@ export function listNodeStates(): NodeState[] {
       metric,
       cpuTrend: trendRows.map((r) => r.cpu),
       netTrend: trendRows.map((r) => ({ rx: r.net_rx, tx: r.net_tx })),
-      trafficUsed: Math.max(0, measured + offset),
+      trafficUsed,
       trafficMeasured: measured,
       trafficOffset: offset,
       cycleStart: cycle.start,
       cycleEnd: cycle.end,
+      forecast: forecastTraffic({
+        now,
+        used: trafficUsed,
+        quota: info.trafficQuota,
+        cycleEnd: dayStartIn(tz, cycle.end),
+        windowStart: Math.max(rateFromTs, info.createdAt),
+        windowBytes: (recent.get(info.id, rateFrom) as { total: number }).total,
+        dayKey: (ts) => dayKeyIn(tz, ts),
+      }),
       attribution: attributionOf({
         source: row.source as string,
         state: row.attribution_state as string,

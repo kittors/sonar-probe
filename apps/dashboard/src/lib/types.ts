@@ -111,6 +111,23 @@ export interface AttributionInfo {
   since: number;
 }
 
+/** 按近几天速度推算的配额用量。 */
+export interface TrafficForecast {
+  /**
+   * insufficient = 数据不足一天；ok = 够用到周期结束；
+   * over = 周期结束前会用完；exceeded = 已经超了。
+   */
+  state: 'insufficient' | 'ok' | 'over' | 'exceeded';
+  /** 近几天平均每天用多少字节 */
+  perDay: number;
+  /** 按这个速度，周期结束时一共会用多少 */
+  projected: number;
+  /** 预计哪天用完，面板时区的 YYYY-MM-DD。不会用完时为空串 */
+  exhaustDay: string;
+  /** 预计用完的时刻，0 = 不会在本周期内用完 */
+  exhaustAt: number;
+}
+
 /** 节点当前状态 = 静态画像 + 最新一条指标 + 在线判定。 */
 export interface NodeState extends NodeInfo {
   status: NodeStatus;
@@ -128,6 +145,8 @@ export interface NodeState extends NodeInfo {
   /** 本流量周期起止，YYYY-MM-DD，左闭右开 */
   cycleStart: string;
   cycleEnd: string;
+  /** 配额用量预测。不限量的机器为 null */
+  forecast: TrafficForecast | null;
   /** 归因状态。null = 没有资格下结论（没报过数据），或者没有查看归因的权限 */
   attribution: AttributionInfo | null;
 }

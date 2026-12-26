@@ -1,6 +1,7 @@
 /** 展示层的格式化。所有数字进 UI 之前都过这里，保证全站单位口径一致。 */
 
 import { CURRENCY_META, normalizeCurrency } from './currency';
+import type { TrafficForecast } from './types';
 
 const DECIMAL_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'] as const;
 const BINARY_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'] as const;
@@ -183,6 +184,28 @@ export function quotaTone(percent: number, normal = 'var(--ds-data)'): string {
   if (percent >= 100) return 'var(--color-danger)';
   if (percent >= display.quotaWarnPercent) return 'var(--color-warn)';
   return normal;
+}
+
+/**
+ * 配额预测的一句话。卡片和列表共用。
+ *
+ * 返回 null 表示没有可说的（不限量的机器）。tone 为空是正常的灰字。
+ */
+export function forecastLabel(
+  f: TrafficForecast | null,
+  quota: number,
+): { text: string; tone?: 'warn' | 'danger' } | null {
+  if (!f) return null;
+  switch (f.state) {
+    case 'exceeded':
+      return { text: '已超出配额', tone: 'danger' };
+    case 'over':
+      return { text: `预计 ${monthDay(f.exhaustDay)} 用完`, tone: 'warn' };
+    case 'insufficient':
+      return { text: '数据不足一天，暂不预测' };
+    default:
+      return { text: `预计用到 ${Math.round((f.projected / quota) * 100)}%` };
+  }
 }
 
 /** 是否该提醒"接近配额"。和 quotaTone 的黄线共用同一个阈值。 */

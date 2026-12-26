@@ -68,6 +68,46 @@ export function civilDateIn(
   return { year: Number(y), month: Number(m) - 1, day: Number(d) };
 }
 
+const offsetFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+/** 某个时刻，这个时区比 UTC 快多少毫秒。 */
+function offsetAt(timezone: string, ts: number): number {
+  let f = offsetFormatterCache.get(timezone);
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+      second: 'numeric',
+    });
+    offsetFormatterCache.set(timezone, f);
+  }
+  const p: Record<string, number> = {};
+  for (const { type, value } of f.formatToParts(new Date(ts))) p[type] = Number(value);
+  const asUtc = Date.UTC(p.year!, p.month! - 1, p.day!, p.hour!, p.minute!, p.second!);
+  return asUtc - Math.floor(ts / 1000) * 1000;
+}
+
+/**
+ * 某一天在指定时区的零点是哪个时刻。
+ *
+ * 流量按天分桶、周期按天切，但"今天过了多少""离周期结束还有多久"都要落到具体时刻上。
+ * 偏移要查两次：第一次用的是 UTC 零点的偏移，夏令时切换那天它可能和当地零点的不同。
+ */
+export function dayStartIn(timezone: string, day: string): number {
+  const utc = Date.parse(`${day}T00:00:00Z`);
+  try {
+    const first = utc - offsetAt(timezone, utc);
+    return utc - offsetAt(timezone, first);
+  } catch {
+    return utc;
+  }
+}
+
 /**
  * 时区选项。
  *

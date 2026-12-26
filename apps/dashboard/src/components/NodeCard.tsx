@@ -9,6 +9,7 @@ import {
   ago,
   bytes,
   cycleLastDay,
+  forecastLabel,
   maskIp,
   monthDay,
   quotaTone,
@@ -26,7 +27,7 @@ import { Tooltip } from './Tooltip';
  * 信息取舍：只放"要不要点进去看"这个决策需要的东西。
  * 具体到哪个进程吃了多少流量，那是详情页的事。
  *
- * 版面是一套固定的骨架：标题 → 四行指标 → 网络与流量 → 标签与到期。
+ * 版面是一套固定的骨架：标题 → 四行指标 → 网络与流量（含用量预测）→ 标签与到期。
  * 不管有没有配额、到期日、标签，骨架都不变 —— 之前缺了配额的卡片少一根进度条、
  * 缺了标签的少一行，同一排卡片的内容上下错开，网格看起来就是乱的。
  *
@@ -110,6 +111,7 @@ export function NodeCard({ node, index = 0 }: { node: NodeState; index?: number 
   const sparkMax = Math.max(Math.ceil(cpuPeak * 1.35), 12);
 
   const cycle = `${monthDay(node.cycleStart)} – ${monthDay(cycleLastDay(node.cycleEnd))}`;
+  const forecast = forecastLabel(node.forecast, node.trafficQuota);
 
   return (
     <CardShell
@@ -203,28 +205,43 @@ export function NodeCard({ node, index = 0 }: { node: NodeState; index?: number 
       </div>
 
       {/* —— 周期流量 —— */}
-      {/* 周期未必是自然月（可按开通日重置），标签只说"流量"，起止放提示里 */}
-      <Tooltip content={`本流量周期 ${cycle}${hasQuota ? ` · 已用 ${pct(quotaPct)}%` : ' · 不限量'}`}>
-        <div className="ds-node-traffic">
-          <span className="ds-node-k">流量</span>
-          {hasQuota ? (
-            // 越线变色的门槛跟设置里的"配额提醒"走：概览页说这台机器接近配额时，
-            // 它的进度条必须同时变色，否则两处在讲同一件事却对不上
-            <MeterBar value={quotaPct} color={quotaTone(quotaPct)} />
-          ) : (
-            <span className="ds-node-unlimited">不限量</span>
-          )}
-          <span style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-            <span className="ds-mono" style={{ color: 'var(--ds-text-primary)' }}>
-              {bytes(node.trafficUsed)}
+      {/* 周期未必是自然月（可按开通日重置），标签只说"流量"，起止写在下面一行 */}
+      <Tooltip
+        content={`本流量周期 ${cycle}${hasQuota ? ` · 已用 ${pct(quotaPct)}%` : ' · 不限量'}${
+          node.forecast && node.forecast.perDay > 0 ? ` · 近几天平均每天 ${bytes(node.forecast.perDay)}` : ''
+        }`}
+      >
+        <div>
+          <div className="ds-node-traffic">
+            <span className="ds-node-k">流量</span>
+            {hasQuota ? (
+              // 越线变色的门槛跟设置里的"配额提醒"走：概览页说这台机器接近配额时，
+              // 它的进度条必须同时变色，否则两处在讲同一件事却对不上
+              <MeterBar value={quotaPct} color={quotaTone(quotaPct)} />
+            ) : (
+              <span className="ds-node-unlimited">不限量</span>
+            )}
+            <span style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
+              <span className="ds-mono" style={{ color: 'var(--ds-text-primary)' }}>
+                {bytes(node.trafficUsed)}
+              </span>
+              {hasQuota && (
+                <span className="ds-mono" style={{ color: 'var(--ds-text-disabled)' }}>
+                  {' '}
+                  / {bytes(node.trafficQuota, 0)}
+                </span>
+              )}
             </span>
-            {hasQuota && (
-              <span className="ds-mono" style={{ color: 'var(--ds-text-disabled)' }}>
-                {' '}
-                / {bytes(node.trafficQuota, 0)}
+          </div>
+          {/* 不限量的机器也留着这一行，只写周期 —— 少一行的话同排卡片的内容会上下错开 */}
+          <div className="ds-node-forecast">
+            <span className="tnum">{cycle}</span>
+            {forecast && (
+              <span className="tnum" data-tone={forecast.tone}>
+                {forecast.text}
               </span>
             )}
-          </span>
+          </div>
         </div>
       </Tooltip>
 
@@ -310,6 +327,7 @@ export function NodeRow({ node }: { node: NodeState }) {
   const offline = node.status === 'offline';
   const hasQuota = node.trafficQuota > 0;
   const quotaPct = hasQuota ? ratio(node.trafficUsed, node.trafficQuota) : 0;
+  const forecast = forecastLabel(node.forecast, node.trafficQuota);
 
   const cells = (
     <>
@@ -367,6 +385,12 @@ export function NodeRow({ node }: { node: NodeState }) {
           {!hasQuota && <span style={{ color: 'var(--ds-text-disabled)' }}> · 不限量</span>}
         </span>
         {hasQuota && <MeterBar value={quotaPct} color={quotaTone(quotaPct)} height={3} />}
+        {/* 列表一行只有这么高，够用的就不写了，只留下需要人处理的 */}
+        {forecast?.tone && (
+          <span className="ds-node-forecast tnum" style={{ margin: 0 }}>
+            <span data-tone={forecast.tone}>{forecast.text}</span>
+          </span>
+        )}
       </span>
     </>
   );
