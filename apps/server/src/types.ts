@@ -5,6 +5,10 @@
  * 前端有一份镜像副本：apps/dashboard/src/lib/types.ts —— 改动时两边都要动。
  */
 
+import type { AttributionInfo } from './attribution.js';
+
+export type { AttributionInfo } from './attribution.js';
+
 export type NodeStatus = 'online' | 'offline' | 'warning';
 
 /** 机器的静态画像，agent 注册时上报一次，之后很少变。 */
@@ -88,6 +92,8 @@ export interface NodeState extends NodeInfo {
   /** 本流量周期起止，YYYY-MM-DD，左闭右开 */
   cycleStart: string;
   cycleEnd: string;
+  /** 归因状态。null = 没有资格下结论（没报过数据），或者没有查看归因的权限 */
+  attribution: AttributionInfo | null;
 }
 
 /** 按服务/进程聚合的流量归因。 */

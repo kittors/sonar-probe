@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const version = "0.2.1"
+const version = "0.3.0"
 
 type config struct {
 	panel    string
@@ -285,19 +285,24 @@ func runOnce(collector Collector) {
 	}
 
 	services := collector.Services()
+	attribution := collector.Attribution()
 	out, _ := json.MarshalIndent(map[string]any{
-		"node":     info,
-		"metric":   m,
-		"services": services,
-		"peers":    collector.Peers(),
+		"node":        info,
+		"metric":      m,
+		"services":    services,
+		"peers":       collector.Peers(),
+		"attribution": attribution,
 	}, "", "  ")
 	fmt.Println(string(out))
 
 	fmt.Fprintf(os.Stderr, "\n注：services / peers 里的 rx、tx 是这 %s 内新增的流量，不是累计值。\n", window)
-	if len(services) == 0 {
-		fmt.Fprintln(os.Stderr, "服务与对端流量为空。先确认这两点，都满足的话就是这几秒里确实没有流量：")
-		fmt.Fprintln(os.Stderr, "  1. sysctl -w net.netfilter.nf_conntrack_acct=1")
-		fmt.Fprintln(os.Stderr, "  2. agent 以 root 运行（否则读不到其他进程的 /proc/<pid>/fd）")
+	if !attribution.OK {
+		fmt.Fprintf(os.Stderr, "流量归因不可用（%s）：%s\n", attribution.Reason, reasonHint[attribution.Reason])
+		if attribution.Detail != "" {
+			fmt.Fprintf(os.Stderr, "  %s\n", attribution.Detail)
+		}
+	} else if len(services) == 0 {
+		fmt.Fprintln(os.Stderr, "流量归因可用，只是这几秒里没有流量。")
 	}
 }
 
@@ -351,6 +356,9 @@ func reportOnce(ctx context.Context, cfg config, collector Collector) ([]Command
 	}
 	m.NodeID = cfg.nodeID
 
+	attribution := collector.Attribution()
+	noteAttribution(attribution)
+
 	payload := Report{
 		NodeID:   cfg.nodeID,
 		Token:    cfg.token,
@@ -360,6 +368,7 @@ func reportOnce(ctx context.Context, cfg config, collector Collector) ([]Command
 		Peers:    collector.Peers(),
 		// 告诉面板这批归因是增量，可以累加。见 Report.AttributionDelta
 		AttributionDelta: true,
+		Attribution:      &attribution,
 	}
 
 	if time.Since(lastSSHFacts) >= sshFactsInterval {
@@ -386,6 +395,25 @@ func reportOnce(ctx context.Context, cfg config, collector Collector) ([]Command
 		lastSSHFacts = time.Now()
 	}
 	return resp.Commands, nil
+}
+
+// 上一次写进日志的归因状态。nil 表示还没写过
+var loggedAttribution *AttributionStatus
+
+// noteAttribution 只在状态变化时写一行日志。每拍都写的话一天四万多行，
+// 一行都不写的话，登在机器上查问题的人看到的又是一切正常。
+func noteAttribution(st AttributionStatus) {
+	if loggedAttribution != nil && loggedAttribution.OK == st.OK && loggedAttribution.Reason == st.Reason {
+		return
+	}
+	recovered := loggedAttribution != nil && st.OK
+	loggedAttribution = &st
+	switch {
+	case !st.OK:
+		log.Printf("流量归因不可用（%s）：%s", st.Reason, reasonHint[st.Reason])
+	case recovered:
+		log.Printf("流量归因已恢复")
+	}
 }
 
 func ackCommand(ctx context.Context, cfg config, res CommandResult) error {

@@ -2330,12 +2330,30 @@ html[data-theme='dark'] {
     transform: translateX(0);
   }
   .ds-node-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
     margin: 6px 0 0 30px;
     font-size: 13px;
     color: var(--ds-text-description);
     white-space: nowrap;
+  }
+  .ds-node-meta-main {
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  /* 归因不可用：跟着元信息走的一行小字，不和右上角的在线状态抢位置 */
+  .ds-attr-flag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: nowrap;
+    color: color-mix(in srgb, var(--color-warn) 85%, var(--ds-text-primary));
   }
 
   /*

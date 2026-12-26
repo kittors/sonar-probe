@@ -59,9 +59,12 @@ type Collector interface {
 	Sample() (Metric, error)
 	// Services 按进程聚合流量。取不到时返回空切片而不是报错 ——
 	// 这项依赖 conntrack accounting，不是所有机器都开着，但不该因此让整个采集失败。
+	// 空的原因由 Attribution 说明。
 	Services() []ServiceTraffic
 	// Peers 按对端 IP 聚合流量。
 	Peers() []PeerTraffic
+	// Attribution 说明流量归因当前能不能用、不能用时卡在哪一步。
+	Attribution() AttributionStatus
 	/*
 	 * CommitReported 由上报方在面板确认收下之后调用，用来清空待上报的归因增量。
 	 *

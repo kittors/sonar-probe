@@ -16,6 +16,7 @@ import {
   ratio,
   untilExpire,
 } from '../lib/format';
+import { AttributionFlag } from './AttributionNotice';
 import { CountryBadge } from './CountryBadge';
 import { Tooltip } from './Tooltip';
 
@@ -130,11 +131,15 @@ export function NodeCard({ node, index = 0 }: { node: NodeState; index?: number 
         <StatusBadge status={node.status} />
       </div>
       <div className="ds-node-meta">
-        {/* provider 可能为空（agent 上报的机器不知道自己是谁家的），直接拼会留下孤零零的分隔符 */}
-        {node.provider && `${node.provider} · `}
-        <span className="ds-mono" style={{ fontSize: 12.5 }}>
-          {maskIp(node.ip)}
+        <span className="ds-node-meta-main">
+          {/* provider 可能为空（agent 上报的机器不知道自己是谁家的），直接拼会留下孤零零的分隔符 */}
+          {node.provider && `${node.provider} · `}
+          <span className="ds-mono" style={{ fontSize: 12.5 }}>
+            {maskIp(node.ip)}
+          </span>
         </span>
+        {/* 离线时先说离线。归因坏没坏是断线前的旧结论，这会儿帮不上忙 */}
+        {!offline && <AttributionFlag info={node.attribution} />}
       </div>
 
       {/* 离线：说清楚断了多久。下面的读数是断线前最后一次的，整体压灰 */}
@@ -318,8 +323,11 @@ export function NodeRow({ node }: { node: NodeState }) {
           >
             {node.name}
           </span>
-          <span className="ds-mono" style={{ fontSize: 12, color: 'var(--ds-text-description)' }}>
-            {offline ? `离线 · ${ago(node.lastSeen)}` : maskIp(node.ip)}
+          <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span className="ds-mono" style={{ fontSize: 12, color: 'var(--ds-text-description)' }}>
+              {offline ? `离线 · ${ago(node.lastSeen)}` : maskIp(node.ip)}
+            </span>
+            {!offline && <AttributionFlag info={node.attribution} />}
           </span>
         </span>
       </span>

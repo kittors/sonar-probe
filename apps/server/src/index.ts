@@ -64,6 +64,7 @@ import {
   RoleError,
   updateRole,
 } from './roles.js';
+import { maskIp, sanitizeNode, sanitizeNodes } from './node-view.js';
 import {
   activeAdminCount,
   audit,
@@ -444,40 +445,6 @@ function requireCap(cap: Capability) {
       required: cap,
     });
   };
-}
-
-// ————————————————————————————————————————————————————————
-// 数据脱敏
-// ————————————————————————————————————————————————————————
-
-function maskIp(addr: string): string {
-  if (addr.includes(':')) {
-    const seg = addr.split(':');
-    return seg.slice(0, 2).join(':') + ':****';
-  }
-  const p = addr.split('.');
-  if (p.length !== 4) return addr;
-  return `${p[0]}.${p[1]}.*.*`;
-}
-
-/**
- * 按权限裁剪节点数据。
- *
- * 没有 node:full_ip 的人不该拿到完整地址 —— 前端打码不算数，
- * 只要接口返回了原值，打开开发者工具就能看到。
- */
-function sanitizeNode(node: NodeState, caps: Set<Capability>): NodeState {
-  const out = caps.has('node:full_ip') ? { ...node } : { ...node, ip: maskIp(node.ip) };
-  if (!caps.has('node:hardware')) {
-    out.cpuModel = '';
-    out.kernel = '';
-    out.os = out.os.split(' ')[0] ?? out.os;
-  }
-  return out;
-}
-
-function sanitizeNodes(nodes: NodeState[], caps: Set<Capability>): NodeState[] {
-  return nodes.map((n) => sanitizeNode(n, caps));
 }
 
 /**

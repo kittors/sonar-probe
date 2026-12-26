@@ -540,6 +540,18 @@ addColumnIfMissing('nodes', 'billing_day', 'INTEGER NOT NULL DEFAULT 0');
 addColumnIfMissing('nodes', 'traffic_offset', 'INTEGER NOT NULL DEFAULT 0');
 addColumnIfMissing('nodes', 'traffic_offset_cycle', "TEXT NOT NULL DEFAULT ''");
 
+/*
+ * 流量归因能不能用、卡在哪一步。含义见 attribution.ts。
+ *
+ * 只存采集端说的那几个字，不存算好的结论：state 为空串表示它没说（0.3.0 之前的版本），
+ * 那时要靠 attribution_data_at —— 最近一次真的收到归因数据的时刻 —— 来推断。
+ */
+addColumnIfMissing('nodes', 'attribution_state', "TEXT NOT NULL DEFAULT ''");
+addColumnIfMissing('nodes', 'attribution_reason', "TEXT NOT NULL DEFAULT ''");
+addColumnIfMissing('nodes', 'attribution_detail', "TEXT NOT NULL DEFAULT ''");
+addColumnIfMissing('nodes', 'attribution_since', 'INTEGER NOT NULL DEFAULT 0');
+addColumnIfMissing('nodes', 'attribution_data_at', 'INTEGER NOT NULL DEFAULT 0');
+
 // —— 用户：密码登录与超级管理员
 
 /*

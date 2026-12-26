@@ -49,3 +49,6 @@ func (c *stubCollector) Sample() (Metric, error) {
 func (c *stubCollector) Services() []ServiceTraffic { return []ServiceTraffic{} }
 func (c *stubCollector) Peers() []PeerTraffic       { return []PeerTraffic{} }
 func (c *stubCollector) CommitReported()            {}
+func (c *stubCollector) Attribution() AttributionStatus {
+	return AttributionStatus{Reason: reasonUnsupported}
+}

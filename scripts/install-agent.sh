@@ -58,7 +58,7 @@ usage() {
   --check-only       只检查这台机器能采到什么，不安装、不改任何东西
   --no-conntrack     不要为流量归因做任何内核侧配置。
                      默认会自动补齐：开启 conntrack 字节计数、必要时装一条
-                     只计数不拦截的 nftables 规则，两者都做持久化。
+                     只计数不拦截的 nftables 规则，两者重启后都仍然生效。
                      不想让脚本碰这些就加这个参数（基础指标不受影响）
   --interval <秒>    采样间隔秒数，默认 3
   -h, --help         显示这份帮助
@@ -130,6 +130,54 @@ dim "机器标识：$NODE_ID（$ARCH）"
 dim "面板地址：$PANEL"
 
 # ————————————————————————————————————————————————————————
+# conntrack 字节计数的持久化
+#
+# 只写 sysctl.d 是不够的，这一条在两台生产机上实际栽过：文件好好地在那儿，
+# 重启之后计数却是关的，归因从此静默为空。
+#
+# net.netfilter.nf_conntrack_acct 这个开关要等 nf_conntrack 模块加载之后才存在。
+# 开机时 systemd-sysctl 跑在很前面，而模块往往是 docker 或防火墙规则后来才带起来的 ——
+# 那一刻开关还不存在，日志里留下一行
+#   Couldn't write '1' to 'net/netfilter/nf_conntrack_acct', ignoring: No such file or directory
+# 然后就没有下文了。
+#
+# 所以两个文件缺一不可：modules-load.d 让模块在 systemd-sysctl 之前就位
+# （systemd-sysctl.service 自带 After=systemd-modules-load.service），sysctl.d 再把开关拨上。
+#
+# 参数是根目录前缀，测试时指到临时目录，见 apps/server/src/install-agent.test.ts。
+# ————————————————————————————————————————————————————————
+
+persist_conntrack() {
+  local root="${1:-}"
+  mkdir -p "$root/etc/modules-load.d" "$root/etc/sysctl.d"
+  cat > "$root/etc/modules-load.d/sonar-conntrack.conf" <<'EOF'
+# Sonar：开机先加载 nf_conntrack，否则 99-sonar-conntrack.conf 里的开关会落空
+nf_conntrack
+EOF
+  cat > "$root/etc/sysctl.d/99-sonar-conntrack.conf" <<'EOF'
+# Sonar：给每条连接记字节数，流量归因依赖它。只是统计，不影响转发和过滤
+net.netfilter.nf_conntrack_acct = 1
+EOF
+}
+
+# 重启之后计数还会不会开着。两半都在才算数，不要求是 Sonar 自己写的那两个文件
+conntrack_persisted() {
+  local root="${1:-}"
+  grep -qsE '^[[:space:]]*nf_conntrack[[:space:]]*$' \
+    "$root"/etc/modules-load.d/*.conf "$root"/etc/modules "$root"/usr/lib/modules-load.d/*.conf || return 1
+  grep -qsE '^[[:space:]]*-?net[./]netfilter[./]nf_conntrack_acct[[:space:]]*=[[:space:]]*1[[:space:]]*$' \
+    "$root"/etc/sysctl.d/*.conf "$root"/etc/sysctl.conf "$root"/usr/lib/sysctl.d/*.conf
+}
+
+# 有没有别的配置把它又关掉。sysctl.d 按文件名排序、后面的覆盖前面的，
+# /etc/sysctl.conf 又排在 99-sonar 之后 —— 真有这么一行的话，上面写的等于白写
+conntrack_overridden() {
+  local root="${1:-}"
+  grep -lsE '^[[:space:]]*-?net[./]netfilter[./]nf_conntrack_acct[[:space:]]*=[[:space:]]*0' \
+    "$root"/etc/sysctl.d/*.conf "$root"/etc/sysctl.conf
+}
+
+# ————————————————————————————————————————————————————————
 # 采集前置条件自检
 #
 # 这一段是这个脚本存在的主要理由。基础指标（CPU/内存/磁盘/网络）几乎在任何
@@ -151,16 +199,29 @@ else
   CT_ISSUES+=("nf_conntrack_acct 没开，conntrack 里的字节数会恒为 0")
 fi
 
+# 现在开着不等于重启之后还开着，两件事分开查
+if [ "$ACCT" = "1" ] && ! conntrack_persisted; then
+  warn "字节计数现在是开的，但没有完整写进开机配置 —— 重启之后流量归因会失效"
+fi
+
 # 条件二：conntrack 表里得真的有东西。
 #
 # 这里是最容易踩的坑：nf_conntrack 模块加载 ≠ 内核在跟踪连接。
 # conntrack 是"按需启用"的——必须有 netfilter 规则引用它，内核才会开始记账。
 # 一台没装任何防火墙规则的干净机器上，模块在、表却永远是空的。
 CT_COUNT=0
+# 内核有没有提供 /proc/net/nf_conntrack。没有的话后面配什么都没用
+CT_PROCFS=1
 if [ -r /proc/net/nf_conntrack ]; then
   CT_COUNT="$(wc -l < /proc/net/nf_conntrack 2>/dev/null || echo 0)"
+elif [ -e /proc/sys/net/netfilter/nf_conntrack_acct ]; then
+  # 模块在而这个文件不在：内核编译时没开 CONFIG_NF_CONNTRACK_PROCFS，Ubuntu 的内核就是这样。
+  # 采集端只会读它，所以这台机器采不到归因，不是改配置能补上的
+  CT_PROCFS=0
+  CT_READY=0
+  CT_ISSUES+=("这个内核没有提供 /proc/net/nf_conntrack（Ubuntu 的内核默认如此），采集端读不到连接表")
 else
-  CT_ISSUES+=("/proc/net/nf_conntrack 读不到（内核没编 conntrack，或在容器里）")
+  CT_ISSUES+=("/proc/net/nf_conntrack 读不到（nf_conntrack 模块没加载，或在容器里）")
   CT_READY=0
 fi
 
@@ -168,7 +229,9 @@ fi
 CT_REFS="$(awk '/^nf_conntrack /{print $3}' /proc/modules 2>/dev/null || echo 0)"
 [ -n "$CT_REFS" ] || CT_REFS=0
 
-if [ "$CT_COUNT" -eq 0 ] && [ "$CT_REFS" -eq 0 ]; then
+if [ "$CT_PROCFS" -eq 0 ]; then
+  : # 表读不到，谈不上空不空
+elif [ "$CT_COUNT" -eq 0 ] && [ "$CT_REFS" -eq 0 ]; then
   CT_READY=0
   CT_ISSUES+=("conntrack 表是空的，且没有任何 netfilter 规则在引用它")
 elif [ "$CT_COUNT" -gt 0 ]; then
@@ -185,20 +248,31 @@ else
   cat >&2 <<EOF
 
     ${C_B}这不影响 CPU / 内存 / 磁盘 / 网络这些基础指标${C_0}，只是面板上
-    「对端 IP 流量」和「流量都被谁吃了」两块会一直是空的。
+    「对端 IP 流量」和「流量都被谁吃了」两块采不到数据。
 
-    如果这台机器上没有任何防火墙规则（云主机默认就是这样），
-    需要给内核一个"开始跟踪连接"的理由。下面这条规则只计数、不拦截、
-    不改变任何转发行为，是最轻量的做法：
+EOF
+  # 只在脚本自己不会动手时才给出手工步骤。默认流程接下来就会补齐，
+  # 那时再说"请自己敲"就是一句假话
+  if [ "$CT_PROCFS" -eq 1 ] && { [ "$ENSURE_CT" -eq 0 ] || [ "$CHECK_ONLY" -eq 1 ]; }; then
+    cat >&2 <<EOF
+    手工补齐的话，先打开字节计数并让它重启后仍然生效：
+
+      modprobe nf_conntrack
+      echo nf_conntrack > /etc/modules-load.d/sonar-conntrack.conf
+      echo 'net.netfilter.nf_conntrack_acct = 1' > /etc/sysctl.d/99-sonar-conntrack.conf
+      sysctl -w net.netfilter.nf_conntrack_acct=1
+
+    如果连接表是空的（这台机器上没有任何防火墙规则），还需要给内核一个
+    "开始跟踪连接"的理由。下面这条规则只计数、不拦截、不改变任何转发行为：
 
       nft add table inet sonar_ct
       nft add chain inet sonar_ct prerouting '{ type filter hook prerouting priority -300; policy accept; }'
       nft add rule inet sonar_ct prerouting ct state new counter
 
-    ${C_WARN}这是防火墙改动，脚本不会替你执行。${C_0}请自己确认后再敲，
-    并确保你有带外访问（VNC / 救援控制台）以防万一。
+    ${C_WARN}这是防火墙改动，${C_0}确认后再敲，并确保你有带外访问（VNC / 救援控制台）。
 
 EOF
+  fi
 fi
 
 # ————————————————————————————————————————————————————————
@@ -214,7 +288,26 @@ fi
 # 不想让脚本碰内核配置的人加 --no-conntrack 即可，基础指标照常工作。
 # ————————————————————————————————————————————————————————
 
-if [ "$ENSURE_CT" -eq 1 ] && [ "$CT_READY" -eq 0 ]; then
+# --check-only 承诺过不改任何东西，所以两段都要让开它
+#
+# 持久化不看 CT_READY：现在开着、重启就没了，正是最难发现的那种坏法。
+# 内核没有连接表接口的机器整段跳过 —— 配了也采不到，不为用不上的东西改系统配置
+if [ "$ENSURE_CT" -eq 1 ] && [ "$CHECK_ONLY" -eq 0 ] && [ "$CT_PROCFS" -eq 1 ]; then
+  if ! conntrack_persisted; then
+    if persist_conntrack 2>/dev/null; then
+      dim "已写入开机配置：先加载 nf_conntrack，再打开字节计数"
+    else
+      warn "写不了 /etc/modules-load.d 或 /etc/sysctl.d，字节计数重启后会失效"
+    fi
+  fi
+  OVERRIDES="$(conntrack_overridden || true)"
+  if [ -n "$OVERRIDES" ]; then
+    warn "这些文件里把 nf_conntrack_acct 设成了 0，重启后会盖过 Sonar 的配置："
+    printf '%s\n' "$OVERRIDES" | sed 's/^/        · /' >&2
+  fi
+fi
+
+if [ "$ENSURE_CT" -eq 1 ] && [ "$CHECK_ONLY" -eq 0 ] && [ "$CT_PROCFS" -eq 1 ] && [ "$CT_READY" -eq 0 ]; then
   step "启用连接跟踪"
 
   # ——— 先处理字节计数 ———
@@ -223,10 +316,15 @@ if [ "$ENSURE_CT" -eq 1 ] && [ "$CT_READY" -eq 0 ]; then
   # 但 acct 关着的话每条连接的 bytes 恒为 0，归因照样一无所获。
   # 只是个统计开关，不改变任何转发或过滤行为。
   if [ "$ACCT" != "1" ]; then
+    # 模块没加载时这个开关不存在，sysctl -w 必然失败，所以先把模块带起来
+    modprobe nf_conntrack 2>/dev/null || true
+    # 模块刚带起来，这时才看得出内核到底有没有提供连接表接口
+    if [ -e /proc/sys/net/netfilter/nf_conntrack_acct ] && [ ! -e /proc/net/nf_conntrack ]; then
+      CT_PROCFS=0
+    fi
     if sysctl -w net.netfilter.nf_conntrack_acct=1 >/dev/null 2>&1; then
-      # 写进 sysctl.d 让它重启后仍然生效
-      echo 'net.netfilter.nf_conntrack_acct = 1' > /etc/sysctl.d/99-sonar-conntrack.conf
       dim "已开启 nf_conntrack_acct（字节计数）"
+      dim "现有的连接不会补上计数，新建立的连接才有 —— 长连接多的机器要过一阵数据才完整"
       ACCT=1
     else
       warn "开不了 nf_conntrack_acct，可能是容器环境没有权限"
@@ -236,7 +334,9 @@ if [ "$ENSURE_CT" -eq 1 ] && [ "$CT_READY" -eq 0 ]; then
   # ——— 再处理"根本没在跟踪" ———
   #
   # 已经有连接在表里就不必再加规则了，加了也只是多一条空转的计数器。
-  if [ "$CT_COUNT" -gt 0 ]; then
+  if [ "$CT_PROCFS" -eq 0 ]; then
+    dim "内核没有提供连接表接口，跳过跟踪规则"
+  elif [ "$CT_COUNT" -gt 0 ]; then
     dim "conntrack 已在跟踪连接（$CT_COUNT 条），不需要额外规则"
     NEW_CT=$(wc -l < /proc/net/nf_conntrack 2>/dev/null || echo 0)
     [ "$ACCT" = "1" ] && CT_READY=1
@@ -303,7 +403,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     info "这台机器可以采到完整数据，包括流量归因。"
   else
     info "基础指标没问题；流量归因需要先处理上面列出的条件。"
-    info "想让脚本自动处理，重跑时加 --ensure-conntrack。"
+    info "正式安装时脚本会自动处理；不想让它碰内核配置就加 --no-conntrack。"
   fi
   echo
   exit 0
@@ -358,10 +458,17 @@ step "采样自检"
 SAMPLE="$("$PREFIX/sonar-agent" -once 2>&1 || true)"
 if printf '%s' "$SAMPLE" | grep -q '"cpu"'; then
   dim "基础指标采集正常"
-  # 归因是否真的出数，比前面的静态检查更有说服力
-  if printf '%s' "$SAMPLE" | grep -q '"peers":\[\]'; then
-    warn "对端流量为空 —— 和上面的 conntrack 检查对得上"
-  elif printf '%s' "$SAMPLE" | grep -q '"peers"'; then
+  # 归因能不能用以采集端自己的判断为准，它看的就是上报时用的那份数据
+  if printf '%s' "$SAMPLE" | grep -q '^流量归因不可用'; then
+    CT_READY=0
+    warn "$(printf '%s' "$SAMPLE" | grep '^流量归因不可用')"
+  elif printf '%s' "$SAMPLE" | grep -q '"attribution"'; then
+    CT_READY=1
+    dim "流量归因可用"
+  # 0.3.0 之前的采集端没有这个判断，只能看有没有数据。JSON 带缩进，冒号后面有空格
+  elif printf '%s' "$SAMPLE" | grep -qE '"peers": *\[\]'; then
+    warn "这几秒没采到对端流量 —— 这个版本的采集端说不出原因，建议升级到 0.3.0 及以上"
+  else
     dim "流量归因正常出数"
   fi
 else

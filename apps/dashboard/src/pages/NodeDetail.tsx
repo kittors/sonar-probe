@@ -35,6 +35,7 @@ import {
   threatColor,
   threatLabel,
 } from '../components/charts/chart-utils';
+import { AttributionNotice } from '../components/AttributionNotice';
 import { BlockDialog } from '../components/BlockDialog';
 import {
   DateRangePicker,
@@ -697,11 +698,15 @@ export function NodeDetail() {
                     <Skeleton height={220} />
                   ) : (
                     <>
+                      <AttributionNotice info={node.attribution} />
                       <AttributionCoverage
                         attributed={(services.data ?? []).reduce((a, s) => a + s.rx + s.tx, 0)}
                         total={(daily.data ?? []).reduce((a, d) => a + d.rx + d.tx, 0)}
                       />
-                      <ServiceBreakdown data={services.data ?? []} />
+                      <ServiceBreakdown
+                        data={services.data ?? []}
+                        broken={node.attribution != null && node.attribution.state !== 'ok'}
+                      />
                     </>
                   )}
                 </SectionCard>
@@ -733,12 +738,20 @@ export function NodeDetail() {
                       <Skeleton height={220} />
                     </div>
                   ) : (
-                    <PeerTable
-                      peers={peers.data ?? []}
-                      blockedIps={blockedIps}
-                      onBlock={setBlockTarget}
-                      canBlock={can('block:dryrun')}
-                    />
+                    <>
+                      {node.attribution && node.attribution.state !== 'ok' && (
+                        <div style={{ padding: '16px 22px 0' }}>
+                          <AttributionNotice info={node.attribution} />
+                        </div>
+                      )}
+                      <PeerTable
+                        peers={peers.data ?? []}
+                        blockedIps={blockedIps}
+                        onBlock={setBlockTarget}
+                        canBlock={can('block:dryrun')}
+                        broken={node.attribution != null && node.attribution.state !== 'ok'}
+                      />
+                    </>
                   )}
                 </SectionCard>
               )}
@@ -1155,7 +1168,14 @@ function AttributionCoverage({ attributed, total }: { attributed: number; total:
   );
 }
 
-function ServiceBreakdown({ data }: { data: Array<import('../lib/types').ServiceTraffic> }) {
+function ServiceBreakdown({
+  data,
+  broken,
+}: {
+  data: Array<import('../lib/types').ServiceTraffic>;
+  /** 归因不可用：上方已经写了原因，空态别再说"会自动填充" */
+  broken: boolean;
+}) {
   const total = data.reduce((a, s) => a + s.rx + s.tx, 0);
 
   // 同一分类的服务合并成一段，用来画顶部那根构成条
@@ -1173,7 +1193,11 @@ function ServiceBreakdown({ data }: { data: Array<import('../lib/types').Service
   }, [data]);
 
   if (data.length === 0) {
-    return <EmptyState title="暂无服务流量数据" hint="采集端上报进程级流量后这里会自动填充。" />;
+    return broken ? (
+      <EmptyState title="这段时间没有归因数据" hint="修好之后从那一刻起开始统计，之前的流量补不回来。" />
+    ) : (
+      <EmptyState title="暂无服务流量数据" hint="采集端上报进程级流量后这里会自动填充。" />
+    );
   }
 
   return (
@@ -1234,11 +1258,13 @@ function PeerTable({
   blockedIps,
   onBlock,
   canBlock,
+  broken,
 }: {
   peers: PeerTraffic[];
   blockedIps: Set<string>;
   onBlock: (p: PeerTraffic) => void;
   canBlock: boolean;
+  broken: boolean;
 }) {
   const [onlySuspicious, setOnlySuspicious] = useState(false);
   const [page, setPage] = useState(0);
@@ -1255,8 +1281,12 @@ function PeerTable({
     return (
       <EmptyState
         icon={<IconGlobe size={22} />}
-        title="还没有对端流量数据"
-        hint="采集端聚合 conntrack 之后，所有连过这台机器的地址都会列在这里。"
+        title={broken ? '这段时间没有对端数据' : '还没有对端流量数据'}
+        hint={
+          broken
+            ? '修好之后从那一刻起开始统计，之前的流量补不回来。'
+            : '采集端聚合 conntrack 之后，所有连过这台机器的地址都会列在这里。'
+        }
       />
     );
   }

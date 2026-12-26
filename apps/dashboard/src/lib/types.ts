@@ -73,6 +73,26 @@ export interface Metric {
   diskWrite: number;
 }
 
+/**
+ * 流量归因能不能用。
+ *
+ * 归因坏掉时排行榜只是空的，和"这台机器很闲"没有区别，所以单独说出来。
+ */
+export interface AttributionInfo {
+  /** unknown = 采集端太旧说不出原因，但近一天确实没有任何归因数据 */
+  state: 'ok' | 'unavailable' | 'unknown';
+  /** 原因代码，正常时为空串 */
+  reason: string;
+  title: string;
+  hint: string;
+  /** 要在那台机器上以 root 执行的命令，没有现成命令时为空 */
+  commands: string[];
+  /** 采集端附带的原始报错 */
+  detail: string;
+  /** 从什么时候开始是这个状态，0 = 不知道 */
+  since: number;
+}
+
 /** 节点当前状态 = 静态画像 + 最新一条指标 + 在线判定。 */
 export interface NodeState extends NodeInfo {
   status: NodeStatus;
@@ -90,6 +110,8 @@ export interface NodeState extends NodeInfo {
   /** 本流量周期起止，YYYY-MM-DD，左闭右开 */
   cycleStart: string;
   cycleEnd: string;
+  /** 归因状态。null = 没有资格下结论（没报过数据），或者没有查看归因的权限 */
+  attribution: AttributionInfo | null;
 }
 
 /** 按服务/进程聚合的流量归因。 */

@@ -31,7 +31,7 @@ func writeSample(t *testing.T, content string) string {
 
 func TestReadConntrackDirection(t *testing.T) {
 	local := map[string]bool{"10.0.2.15": true}
-	flows := readConntrackFrom(writeSample(t, conntrackSample), local)
+	flows, probe := readConntrackFrom(writeSample(t, conntrackSample), local)
 
 	// 6 行里应该保留 5 条，只丢掉最后那条 172.20.1.5 → 172.20.1.9 ——
 	// 两端都不是本机，属于经过本机的转发流量，不该记到自己账上。
@@ -40,6 +40,10 @@ func TestReadConntrackDirection(t *testing.T) {
 	// 但大量未回应连接正是端口扫描和爆破的特征，丢掉反而看不见攻击。
 	if len(flows) != 5 {
 		t.Fatalf("期望 5 条流，实际 %d 条: %+v", len(flows), flows)
+	}
+
+	if probe.entries != 6 || probe.counted != 6 || probe.err != nil {
+		t.Errorf("探测结果不对：%+v", probe)
 	}
 
 	// 出站连接：本机是 src，原始方向的字节数算作 tx
@@ -72,17 +76,47 @@ func TestReadConntrackSkipsUnaccounted(t *testing.T) {
 	// 否则面板上会出现一堆"有连接但零流量"的噪声。
 	const zeroed = `ipv4     2 tcp      6 431999 ESTABLISHED src=10.0.2.15 dst=8.8.8.8 sport=51234 dport=443 packets=0 bytes=0 src=8.8.8.8 dst=10.0.2.15 sport=443 dport=51234 packets=0 bytes=0 mark=0 use=1
 `
-	flows := readConntrackFrom(writeSample(t, zeroed), map[string]bool{"10.0.2.15": true})
+	flows, probe := readConntrackFrom(writeSample(t, zeroed), map[string]bool{"10.0.2.15": true})
 	if len(flows) != 0 {
 		t.Fatalf("零字节条目应被丢弃，实际保留了 %d 条", len(flows))
+	}
+	// 丢弃归丢弃，不能再像以前那样一声不吭
+	probe.acct = "0\n"
+	if st := diagnose(probe); st.OK || st.Reason != reasonAcctOff {
+		t.Fatalf("应当报告计数没开，实际 %+v", st)
+	}
+}
+
+// 关着 acct 时建立的连接，整行根本没有 packets= / bytes= 字段 ——
+// 不是值为 0。真机（Debian 12，6.1 内核）上看到的就是这个样子。
+func TestReadConntrackWithoutByteFields(t *testing.T) {
+	const noCounters = `ipv4     2 tcp      6 431999 ESTABLISHED src=10.0.2.15 dst=8.8.8.8 sport=51234 dport=443 src=8.8.8.8 dst=10.0.2.15 sport=443 dport=51234 [ASSURED] mark=0 zone=0 use=2
+ipv4     2 udp      17 29 src=10.0.2.15 dst=119.29.29.29 sport=41234 dport=53 src=119.29.29.29 dst=10.0.2.15 sport=53 dport=41234 mark=0 zone=0 use=2
+`
+	flows, probe := readConntrackFrom(writeSample(t, noCounters), map[string]bool{"10.0.2.15": true})
+	if len(flows) != 0 {
+		t.Fatalf("没有计数器的连接不该产出流量，实际 %d 条", len(flows))
+	}
+	if probe.entries != 2 || probe.counted != 0 {
+		t.Fatalf("应当数到 2 条连接、0 条带计数，实际 %+v", probe)
+	}
+	// 开关打开之后老连接也不会补上计数器，这时说"计数没开"就是误导
+	probe.acct = "1\n"
+	if st := diagnose(probe); st.Reason != reasonNoCounters {
+		t.Fatalf("应当报告现有连接没有计数器，实际 %+v", st)
 	}
 }
 
 func TestReadConntrackMissingFile(t *testing.T) {
 	// 内核没加载 nf_conntrack 时文件不存在，必须安静返回空而不是 panic
-	flows := readConntrackFrom("/nonexistent/nf_conntrack", map[string]bool{})
+	flows, probe := readConntrackFrom("/nonexistent/nf_conntrack", map[string]bool{})
 	if flows != nil {
 		t.Fatalf("文件不存在时应返回 nil，实际 %+v", flows)
+	}
+	// 模块在而接口不在，是 Ubuntu 内核的常态，要和"模块没加载"分开说
+	probe.acct = "0\n"
+	if st := diagnose(probe); st.Reason != reasonNoProcfs {
+		t.Fatalf("应当报告内核没有这个接口，实际 %+v", st)
 	}
 }
 
@@ -197,7 +231,7 @@ ipv4     2 tcp      6 431999 ESTABLISHED src=10.0.2.15 dst=10.0.2.15 sport=40000
 ipv4     2 tcp      6 431999 ESTABLISHED src=10.0.2.15 dst=1.2.3.4 sport=51234 dport=443 packets=42 bytes=5120 src=1.2.3.4 dst=10.0.2.15 sport=443 dport=51234 packets=88 bytes=204800 mark=0 use=1
 `
 	local := map[string]bool{"127.0.0.1": true, "10.0.2.15": true}
-	flows := readConntrackFrom(writeSample(t, sample), local)
+	flows, _ := readConntrackFrom(writeSample(t, sample), local)
 
 	if len(flows) != 1 {
 		t.Fatalf("只该留下那条真正出网的连接，实际 %d 条: %+v", len(flows), flows)

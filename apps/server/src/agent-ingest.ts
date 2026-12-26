@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { parseAttributionReport, reasonText, type AttributionRecord } from './attribution.js';
 import { db } from './db.js';
 import { dayKeyIn, getSettings } from './settings.js';
 import { logEvent } from './store.js';
@@ -70,6 +71,8 @@ export interface AgentReport {
    * 没带这个标记的上报，归因部分会被丢弃 —— 详见 ingestReport 里的说明。
    */
   attributionDelta?: boolean;
+  /** 归因能不能用、卡在哪一步。0.3.0 起的 agent 每次上报都带 */
+  attribution?: { ok?: boolean; reason?: string; detail?: string };
   /** 每机独立密钥。没带就只能上报，拿不到下发指令 */
   secret?: string;
   /** SSH 实况，老 agent 不带这一段 */
@@ -213,6 +216,12 @@ export function registerAgentNode(info: AgentNodeInfo): { created: boolean } {
     if (existing.source === 'sim') {
       throw new Error(`节点 id "${info.id}" 已被模拟器占用，请给 agent 换一个 id`);
     }
+    // 换了版本，旧版本留下的归因结论就作废，等新版本自己说
+    db.prepare(
+      `UPDATE nodes SET attribution_state='', attribution_reason='', attribution_detail='', attribution_since=?
+       WHERE id=? AND agent_version != ?`,
+    ).run(now, info.id, info.agentVersion ?? '');
+
     // 地区、厂商、标签也要跟着更新 —— 它们是 agent 启动参数，
     // 改了配置重启后应该立刻反映到面板，而不是只在首次注册时写一次
     db.prepare(`
@@ -318,8 +327,21 @@ function previousTotals(nodeId: string): { rx: number; tx: number } | null {
 
 export function ingestReport(report: AgentReport, remoteIp: string): void {
   const nodeId = report.nodeId;
-  const node = db.prepare('SELECT id, source, ip FROM nodes WHERE id=?').get(nodeId) as
-    | { id: string; source: string; ip: string }
+  const node = db
+    .prepare(
+      `SELECT id, name, source, ip, attribution_state, attribution_reason, attribution_detail
+       FROM nodes WHERE id=?`,
+    )
+    .get(nodeId) as
+    | {
+        id: string;
+        name: string;
+        source: string;
+        ip: string;
+        attribution_state: AttributionRecord['state'];
+        attribution_reason: string;
+        attribution_detail: string;
+      }
     | undefined;
 
   if (!node) {
@@ -388,9 +410,11 @@ export function ingestReport(report: AgentReport, remoteIp: string): void {
      * 宁可那张排行榜是空的：空的会让人去查为什么，假的不会。
      */
     const deltaMode = report.attributionDelta === true;
-    if (!deltaMode && (report.services?.length || report.peers?.length)) {
+    const hasDetail = Boolean(report.services?.length || report.peers?.length);
+    if (!deltaMode && hasDetail) {
       warnSnapshotAgent(nodeId, now);
     }
+    recordAttribution(node, attributionRecordOf(report, node, deltaMode, hasDetail), deltaMode && hasDetail, now);
 
     if (deltaMode && report.services?.length) {
       const day = nowDay(now);
@@ -476,6 +500,70 @@ export function ingestReport(report: AgentReport, remoteIp: string): void {
   }
 }
 
+/** 这一拍说明了什么。 */
+function attributionRecordOf(
+  report: AgentReport,
+  node: { attribution_state: AttributionRecord['state']; attribution_reason: string },
+  deltaMode: boolean,
+  hasDetail: boolean,
+): AttributionRecord {
+  if (!deltaMode && hasDetail) return { state: 'unavailable', reason: 'agent_snapshot', detail: '' };
+  // 老采集端空闲的那几拍不带明细，这时不能把"数据被丢弃"的结论抹掉，
+  // 否则状态会在两个值之间来回跳。换了版本之后由注册那一步清零
+  if (!deltaMode && !report.attribution && node.attribution_reason === 'agent_snapshot') {
+    return { state: node.attribution_state, reason: node.attribution_reason, detail: '' };
+  }
+  return parseAttributionReport(report.attribution);
+}
+
+/**
+ * 记下这台机器的归因状态。
+ *
+ * 只在变化时写库、发事件：上报是三秒一次，每次都写同样的几个字毫无意义。
+ * attribution_data_at 例外，它要跟着数据走，但也只精确到分钟 —— 它只用来回答
+ * "近一天有没有收到过归因数据"。
+ */
+function recordAttribution(
+  node: {
+    id: string;
+    name: string;
+    attribution_state: AttributionRecord['state'];
+    attribution_reason: string;
+    attribution_detail: string;
+  },
+  next: AttributionRecord,
+  gotData: boolean,
+  now: number,
+): void {
+  if (gotData) {
+    db.prepare('UPDATE nodes SET attribution_data_at=? WHERE id=? AND attribution_data_at < ?').run(
+      now,
+      node.id,
+      now - 60_000,
+    );
+  }
+
+  const same = node.attribution_state === next.state && node.attribution_reason === next.reason;
+  if (same && node.attribution_detail === next.detail) return;
+  if (same) {
+    // 原因没变、只是附带的原文变了（比如连接数），不算一次新的状态
+    db.prepare('UPDATE nodes SET attribution_detail=? WHERE id=?').run(next.detail, node.id);
+    return;
+  }
+
+  db.prepare(
+    `UPDATE nodes SET attribution_state=?, attribution_reason=?, attribution_detail=?, attribution_since=?
+     WHERE id=?`,
+  ).run(next.state, next.reason, next.detail, now, node.id);
+
+  // no_counters 是打开开关之后必经的几分钟，会自己好，不值得占一条事件
+  if (next.state === 'unavailable' && next.reason !== 'no_counters' && next.reason !== 'agent_snapshot') {
+    logEvent(node.id, 'warn', 'agent', `${node.name} 的流量归因不可用：${reasonText(next.reason).title}`);
+  } else if (next.state === 'ok' && node.attribution_state === 'unavailable') {
+    logEvent(node.id, 'info', 'agent', `${node.name} 的流量归因已恢复`);
+  }
+}
+
 /**
  * 真实对端的威胁评分。
  *
@@ -529,7 +617,7 @@ function warnSnapshotAgent(nodeId: string, now: number): void {
     nodeId,
     'warn',
     'agent',
-    '采集端版本过旧，流量归因已暂停统计：它报的是连接快照而非增量，累加会得出严重偏高的数字。升级到 0.2.0 及以上即可恢复。',
+    '采集端版本过旧，流量归因已暂停统计：它报的是连接快照而非增量，累加会得出严重偏高的数字。升级到 0.3.0 即可恢复。',
   );
 }
 

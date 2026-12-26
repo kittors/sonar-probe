@@ -39,6 +39,9 @@ type procCollector struct {
 	 */
 	pendingSvc  map[string]*ServiceTraffic
 	pendingPeer map[string]*PeerTraffic
+
+	// 最近一次采样时归因能不能用。它描述的是当前状态，不需要像增量那样攒着
+	attribution AttributionStatus
 }
 
 func newCollector() Collector {
@@ -172,7 +175,9 @@ func (c *procCollector) Sample() (Metric, error) {
 	c.prevAt = now
 
 	// 流量归因比较重，和指标采样一起做。算出的是增量，攒进待上报队列
-	c.stash(collectAttribution(c.tracker))
+	services, peers, status := collectAttribution(c.tracker)
+	c.stash(services, peers)
+	c.attribution = status
 
 	return m, nil
 }
@@ -494,6 +499,8 @@ func (c *procCollector) Services() []ServiceTraffic {
 	sort.Slice(out, func(i, j int) bool { return out[i].Rx+out[i].Tx > out[j].Rx+out[j].Tx })
 	return out
 }
+
+func (c *procCollector) Attribution() AttributionStatus { return c.attribution }
 
 func (c *procCollector) Peers() []PeerTraffic {
 	out := make([]PeerTraffic, 0, len(c.pendingPeer))

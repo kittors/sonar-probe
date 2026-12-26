@@ -84,6 +84,13 @@ type Report struct {
 	 * 宁可那张排行榜是空的，也不能让它显示一个假的天文数字。
 	 */
 	AttributionDelta bool `json:"attributionDelta,omitempty"`
+	/*
+	 * 归因能不能用、不能用时卡在哪。0.3.0 起每次上报都带。
+	 *
+	 * 必须是指针且不省略 ok=false：面板靠"有没有这一段"区分
+	 * "采集端说它采不到"和"采集端太旧，根本不会说"。
+	 */
+	Attribution *AttributionStatus `json:"attribution,omitempty"`
 	// 每机独立密钥。注册时由面板下发，没带就只能上报、拿不到下发指令
 	Secret string `json:"secret,omitempty"`
 	// SSH 实况。采不到时整块省略，面板据此区分"没有钥匙"和"采不到"

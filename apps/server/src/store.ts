@@ -1,3 +1,4 @@
+import { attributionOf } from './attribution.js';
 import { db } from './db.js';
 import { cycleRange } from './billing.js';
 import { convert, effectiveRates } from './rates.js';
@@ -122,6 +123,15 @@ export function listNodeStates(): NodeState[] {
       trafficOffset: offset,
       cycleStart: cycle.start,
       cycleEnd: cycle.end,
+      attribution: attributionOf({
+        source: row.source as string,
+        state: row.attribution_state as string,
+        reason: row.attribution_reason as string,
+        detail: row.attribution_detail as string,
+        since: row.attribution_since as number,
+        dataAt: row.attribution_data_at as number,
+        agentLastReport: row.agent_last_report as number,
+      }),
     };
   });
 }

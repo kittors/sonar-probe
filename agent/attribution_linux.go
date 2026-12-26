@@ -27,7 +27,8 @@ Linux 没有现成的"每进程用了多少流量"接口，这里靠三张表拼
 前置条件：
   sysctl -w net.netfilter.nf_conntrack_acct=1     # 否则 bytes 恒为 0
   agent 需要 root 才能读其他进程的 /proc/<pid>/fd
-两个条件任一不满足时返回空结果，不影响基础指标采集。
+条件不满足时归因为空，不影响基础指标采集；卡在哪一步随每次上报告诉面板，
+见 attribution_status.go。
 */
 
 type ctFlow struct {
@@ -212,10 +213,15 @@ func lookupPort(live map[int]procRef, port int) (procRef, bool) {
 
 // collectAttribution 产出自上一拍以来的流量增量，按进程和按对端两个视角各聚合一份。
 // tracker 保存着上一拍的流量累计值，所以采集器必须复用同一个实例。
-func collectAttribution(tracker *flowTracker) ([]ServiceTraffic, []PeerTraffic) {
-	flows := tracker.delta(readConntrack())
+//
+// 第三个返回值说明归因能不能用。结果为空时必须看它：
+// "没有流量"和"采不到流量"返回的都是空切片，只有它分得开。
+func collectAttribution(tracker *flowTracker) ([]ServiceTraffic, []PeerTraffic, AttributionStatus) {
+	raw, probe := readConntrack()
+	status := diagnose(probe)
+	flows := tracker.delta(raw)
 	if len(flows) == 0 {
-		return nil, nil
+		return nil, nil, status
 	}
 
 	portToProcess := mapPortsToProcesses()
@@ -307,23 +313,27 @@ func collectAttribution(tracker *flowTracker) ([]ServiceTraffic, []PeerTraffic) 
 	// 这里**不做** top-N 截断。每拍都砍掉尾巴，会让小流量对端在攒批时
 	// 被系统性地漏掉；取前 200 是上报时才该做的事，交给 Peers()。
 
-	return svcOut, peerOut
+	return svcOut, peerOut, status
 }
 
 // readConntrack 解析 /proc/net/nf_conntrack。
 //
 // 每行有两组 src/dst/sport/dport/bytes：前一组是原始方向，后一组是回复方向。
 // 靠本机 IP 集合判断哪一侧是自己，从而分清收发。
-func readConntrack() []ctFlow {
-	return readConntrackFrom("/proc/net/nf_conntrack", localAddresses())
+func readConntrack() ([]ctFlow, ctProbe) {
+	flows, probe := readConntrackFrom("/proc/net/nf_conntrack", localAddresses())
+	probe.acct = readFileString("/proc/sys/net/netfilter/nf_conntrack_acct")
+	return flows, probe
 }
 
 // readConntrackFrom 是可测版本：路径和本机地址都从外面传进来，
 // 这样解析逻辑不用依赖真实内核状态就能验证。
-func readConntrackFrom(path string, local map[string]bool) []ctFlow {
+func readConntrackFrom(path string, local map[string]bool) ([]ctFlow, ctProbe) {
+	var probe ctProbe
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		probe.err = err
+		return nil, probe
 	}
 	defer f.Close()
 
@@ -361,6 +371,21 @@ func readConntrackFrom(path string, local map[string]bool) []ctFlow {
 			}
 		}
 
+		if len(srcs) > 0 {
+			probe.entries++
+			/*
+			 * 不管这条连接最后算不算数（回环、转发的下面会丢掉），只要它带着
+			 * 非零计数，就证明内核在记账。判断归因可用性要的正是这一点 ——
+			 * 一台只有本机回环连接的机器是"没有流量"，不是"坏了"。
+			 */
+			for _, n := range byteCounts {
+				if n > 0 {
+					probe.counted++
+					break
+				}
+			}
+		}
+
 		// 缺少回复方向的条目（比如刚建立的连接）直接跳过
 		if len(srcs) < 2 || len(dsts) < 2 || len(sports) < 2 || len(dpts) < 2 || len(byteCounts) < 2 {
 			continue
@@ -394,12 +419,14 @@ func readConntrackFrom(path string, local map[string]bool) []ctFlow {
 		}
 
 		if flow.rx == 0 && flow.tx == 0 {
-			// 全零通常意味着没开 nf_conntrack_acct，留着只会污染统计
+			// 全零通常意味着没开 nf_conntrack_acct，留着只会污染统计。
+			// 是不是这个原因由 diagnose 判断并上报，不在这里静默了事
 			continue
 		}
 		out = append(out, flow)
 	}
-	return out
+	probe.err = sc.Err()
+	return out, probe
 }
 
 /*
