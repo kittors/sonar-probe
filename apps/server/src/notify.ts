@@ -16,6 +16,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { db } from './db.js';
+import { networkErrorText } from './net-errors.js';
 import { getSettings, stampIn } from './settings.js';
 
 // ————————————————————————————————————————————————————————
@@ -23,13 +24,16 @@ import { getSettings, stampIn } from './settings.js';
 // ————————————————————————————————————————————————————————
 
 export interface AlertNote {
-  /** offline / disk / quota / forecast / expiry / rule / test */
+  /** offline / disk / quota / forecast / expiry / rule / site / cert / loss / test */
   kind: string;
   level: 'info' | 'warn' | 'error';
   /** ongoing = 渠道刚配好时补发的、此前就已经存在的告警 */
   status: 'firing' | 'resolved' | 'ongoing';
+  /** 网址类告警不属于哪台机器，这两项是空的 */
   nodeId: string;
   nodeName: string;
+  /** 探测目标的名字，只有 site / cert / loss 才有 */
+  target?: string;
   message: string;
   ts: number;
 }
@@ -347,22 +351,6 @@ const SEND_TIMEOUT_MS = 10_000;
 /** 响应只用来判断成败，读这么多足够了。对面若是个无限流，不能陪它读下去 */
 const MAX_RESPONSE = 64 * 1024;
 
-const NETWORK_ERRORS: Record<string, string> = {
-  ENOTFOUND: '域名解析不到',
-  EAI_AGAIN: '域名解析暂时失败',
-  ECONNREFUSED: '连接被拒绝',
-  ECONNRESET: '连接被重置',
-  ETIMEDOUT: '连接超时',
-  UND_ERR_CONNECT_TIMEOUT: '连接超时',
-  EHOSTUNREACH: '网络不可达',
-  ENETUNREACH: '网络不可达',
-  CERT_HAS_EXPIRED: '对方的证书已过期',
-  DEPTH_ZERO_SELF_SIGNED_CERT: '对方用的是自签证书',
-  SELF_SIGNED_CERT_IN_CHAIN: '对方用的是自签证书',
-  UNABLE_TO_VERIFY_LEAF_SIGNATURE: '对方的证书校验不过',
-  ERR_TLS_CERT_ALTNAME_INVALID: '对方的证书和域名对不上',
-};
-
 /** 只用错误码说话。原始的错误文字里可能带着完整地址 */
 function describeFetchError(err: unknown): string {
   const e = err as { name?: string; cause?: { code?: string; message?: string } };
@@ -370,7 +358,7 @@ function describeFetchError(err: unknown): string {
   // fetch 规范禁了一批端口（6000、6667 之类），连都不会去连
   if (e?.cause?.message === 'bad port') return '这个端口不允许用来发 HTTP 请求，换一个';
   const code = e?.cause?.code ?? '';
-  return NETWORK_ERRORS[code] ?? (code ? `请求失败（${code}）` : '请求失败');
+  return networkErrorText(code) ?? (code ? `请求失败（${code}）` : '请求失败');
 }
 
 /** 把凭据从对方返回的文字里抹掉。对面把请求原样回显是很常见的调试写法 */

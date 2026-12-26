@@ -16,7 +16,8 @@ export interface Series {
   key: string;
   label: string;
   color: string;
-  values: number[];
+  /** null = 这一刻没有数据。线在这里断开，不当成 0 画 */
+  values: Array<number | null>;
   /** tooltip 里怎么显示这个序列的值。i 是采样点下标，换算过的序列可以用它取回原值 */
   format: (v: number, i: number) => string;
   /** 每个点代表一段时间的均值时，把那段时间里的峰值也写出来 */
@@ -44,6 +45,13 @@ interface Props {
   domain?: [number, number];
   /** 每个点代表多长一段时间。给了的话提示框写成区间 */
   stepMs?: number;
+  /**
+   * 点与点之间直接连直线。
+   *
+   * 平时贴着 0、偶尔冒一个尖的数据（丢包率）要用它：样条在尖峰两侧会往下过冲，
+   * 看起来像丢包率成了负数。
+   */
+  straight?: boolean;
 }
 
 const PAD = { top: 14, right: 10, bottom: 24, left: 48 };
@@ -68,18 +76,20 @@ export function TimeChart({
   byteScale = false,
   domain,
   stepMs,
+  straight = false,
 }: Props) {
   const [ref, width] = useMeasure<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
   const gid = useId().replace(/:/g, '');
 
   const n = timestamps.length;
+  const drawable = n >= 2 && series.some((s) => s.values.some((v) => v != null));
   const innerW = Math.max(0, width - PAD.left - PAD.right);
   const innerH = height - PAD.top - PAD.bottom;
 
   const top = useMemo(() => {
     if (yMax != null) return yMax;
-    const m = Math.max(...series.flatMap((s) => s.values), 0);
+    const m = Math.max(...series.flatMap((s) => s.values.map((v) => v ?? 0)), 0);
     return byteScale ? niceMaxBytes(m || 1) : niceMax(m || 1);
   }, [series, yMax, byteScale]);
 
@@ -96,15 +106,27 @@ export function TimeChart({
     // 失联的那段断开，不连一条直线过去 —— 那等于替机器编了一段数据
     const segments = splitByGap(timestamps, gap);
     return series.map((s) => {
-      const parts = segments.map(([from, to]) => {
-        const pts: Array<[number, number]> = [];
-        for (let i = from; i <= to; i++) pts.push([xOf(i), yOf(s.values[i] ?? 0)]);
+      const runs: Array<Array<[number, number]>> = [];
+      for (const [from, to] of segments) {
+        let run: Array<[number, number]> = [];
+        for (let i = from; i <= to; i++) {
+          const v = s.values[i];
+          if (v != null) run.push([xOf(i), yOf(v)]);
+          else if (run.length > 0) {
+            runs.push(run);
+            run = [];
+          }
+        }
+        if (run.length > 0) runs.push(run);
+      }
+      const tension = straight ? 0 : undefined;
+      const parts = runs.map((pts) => {
         // 前后都断开的孤点画不成线，给它一个圆头小点，不然这个采样就看不见了
         if (pts.length === 1) {
           const [x, y] = pts[0]!;
           return { line: `M ${x} ${y} h 0.01`, area: '' };
         }
-        return { line: smoothPath(pts), area: areaPath(pts, PAD.top + innerH) };
+        return { line: smoothPath(pts, tension), area: areaPath(pts, PAD.top + innerH, tension) };
       });
       return {
         s,
@@ -113,7 +135,7 @@ export function TimeChart({
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [series, timestamps, width, top, innerW, innerH, t0, t1, gap]);
+  }, [series, timestamps, width, top, innerW, innerH, t0, t1, gap, straight]);
 
   const yTicks = ticksOf(top, 4);
 
@@ -124,7 +146,7 @@ export function TimeChart({
   );
 
   function onMove(e: React.MouseEvent<HTMLDivElement>) {
-    if (n < 2 || innerW <= 0) return;
+    if (!drawable || innerW <= 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left - PAD.left;
     const ratio = x / innerW;
@@ -149,7 +171,7 @@ export function TimeChart({
       onMouseMove={onMove}
       onMouseLeave={() => setHover(null)}
     >
-      {n < 2 ? (
+      {!drawable ? (
         <div
           className="ds-text-body-sm text-ds-description"
           style={{
@@ -246,23 +268,26 @@ export function TimeChart({
                 stroke="var(--ds-border-strong)"
                 strokeWidth="1"
               />
-              {series.map((s) => (
-                <circle
-                  key={s.key}
-                  cx={hoverX}
-                  cy={yOf(s.values[hover] ?? 0)}
-                  r="3.4"
-                  fill="var(--ds-bg-surface)"
-                  stroke={s.color}
-                  strokeWidth="2"
-                />
-              ))}
+              {series.map((s) => {
+                const v = s.values[hover];
+                return v == null ? null : (
+                  <circle
+                    key={s.key}
+                    cx={hoverX}
+                    cy={yOf(v)}
+                    r="3.4"
+                    fill="var(--ds-bg-surface)"
+                    stroke={s.color}
+                    strokeWidth="2"
+                  />
+                );
+              })}
             </g>
           )}
         </svg>
       )}
 
-      {hover != null && n >= 2 && (
+      {hover != null && drawable && (
         <div
           className="ds-dropdown"
           style={{
@@ -309,8 +334,8 @@ export function TimeChart({
                 className="ds-text-caption tnum"
                 style={{ fontWeight: 600, color: 'var(--ds-text-primary)' }}
               >
-                {s.format(s.values[hover] ?? 0, hover)}
-                {s.peakText && (
+                {s.values[hover] == null ? '—' : s.format(s.values[hover], hover)}
+                {s.peakText && s.values[hover] != null && (
                   <span className="text-ds-description" style={{ fontWeight: 400 }}>
                     {' '}
                     峰值 {s.peakText(hover)}

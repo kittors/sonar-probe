@@ -7,6 +7,7 @@ import { IconAlert, IconGrid, IconInfo, IconList, IconPlus, IconSearch, IconServ
 import { TextInput } from '../components/Input';
 import { seedEvents, useAsync, useLive, type ConnState } from '../lib/live';
 import { EnrollDialog } from '../components/EnrollDialog';
+import { SiteList } from '../components/SiteList';
 import { Tooltip } from '../components/Tooltip';
 import { useAuth } from '../lib/auth';
 import { api } from '../lib/api';
@@ -448,6 +449,8 @@ export function Overview() {
           </div>
         </div>
       )}
+
+      <SiteList />
 
       {/* —— 事件 —— */}
       <EventFeed events={events} nodes={nodes} />

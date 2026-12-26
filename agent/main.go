@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const version = "0.3.0"
+const version = "0.4.0"
 
 type config struct {
 	panel    string
@@ -62,6 +62,11 @@ func main() {
 		 * 和 -enforce 对封禁的关系完全一致。
 		 */
 		sshKeys = flag.Bool("ssh-keys", false, "允许面板远程增删 authorized_keys。不加这个参数时密钥指令只打印不执行")
+		/*
+		 * 探测默认开着，和封禁、改密钥不同：它不改动这台机器的任何东西，
+		 * 只是往面板给的地址发几个小包，频率和数量的上限都写死在 probe.go 里。
+		 */
+		probes = flag.Bool("probes", envOr("SONAR_PROBES", "on") != "off", "测到面板指定地址的延迟和丢包。-probes=false 或 SONAR_PROBES=off 关闭")
 		/*
 		 * 每机密钥存 /var/lib 而不是 /etc。
 		 *
@@ -120,6 +125,9 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	prober := newProber(*probes)
+	go prober.Run(ctx)
 
 	// 先读本地缓存的密钥，注册成功后会被换发的新值覆盖
 	cfg.secret = loadSecret(cfg.stateDir)
@@ -197,10 +205,11 @@ func main() {
 			if removed {
 				continue
 			}
-			cmds, err := reportOnce(ctx, cfg, collector)
+			cmds, err := reportOnce(ctx, cfg, collector, prober)
 			if err != nil {
 				if isRemoved(err) {
 					removed = true
+					prober.Reset()
 					noteRemoved(err)
 					continue
 				}
@@ -349,7 +358,7 @@ const sshFactsInterval = time.Minute
 var lastSSHFacts time.Time
 
 // reportOnce 上报一拍，返回面板下发的待执行指令。
-func reportOnce(ctx context.Context, cfg config, collector Collector) ([]Command, error) {
+func reportOnce(ctx context.Context, cfg config, collector Collector, prober *Prober) ([]Command, error) {
 	m, err := collector.Sample()
 	if err != nil {
 		return nil, err
@@ -369,6 +378,8 @@ func reportOnce(ctx context.Context, cfg config, collector Collector) ([]Command
 		// 告诉面板这批归因是增量，可以累加。见 Report.AttributionDelta
 		AttributionDelta: true,
 		Attribution:      &attribution,
+		ProbeRev:         prober.Rev(),
+		ProbeResults:     prober.Pending(),
 	}
 
 	if time.Since(lastSSHFacts) >= sshFactsInterval {
@@ -382,6 +393,8 @@ func reportOnce(ctx context.Context, cfg config, collector Collector) ([]Command
 
 	var resp struct {
 		Commands []Command `json:"commands"`
+		// 只有任务变了面板才带这一段
+		Probes *ProbePlan `json:"probes"`
 	}
 	if err := postJSON(ctx, cfg.panel+"/api/agent/report", payload, &resp); err != nil {
 		// 这批归因增量留在队列里，跟下一拍并起来重发。
@@ -389,6 +402,11 @@ func reportOnce(ctx context.Context, cfg config, collector Collector) ([]Command
 		return nil, err
 	}
 	collector.CommitReported()
+	prober.Commit(payload.ProbeResults)
+	if resp.Probes != nil {
+		prober.SetPlan(*resp.Probes)
+		log.Printf("探测任务已更新：%d 个目标", len(resp.Probes.Tasks))
+	}
 
 	// SSH 实况同理：上报成功了才推进计时，否则一次失败就要再等满一分钟
 	if payload.SSH != nil {

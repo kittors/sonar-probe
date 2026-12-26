@@ -151,6 +151,14 @@ export interface Settings {
   /** 按近几天的速度，配额会在周期结束前用完 */
   alertForecast: boolean;
   alertExpiry: boolean;
+  /** 网址打不开与恢复 */
+  alertSite: boolean;
+  /** 网址的证书快到期 */
+  alertCert: boolean;
+  /** 机器到探测目标丢包 */
+  alertLoss: boolean;
+  /** 丢包到百分之多少才告警 */
+  lossWarnPercent: number;
   /** 同一件事反复发生时，两次告警至少隔多久，分钟。0 = 不限 */
   alertCooldownMinutes: number;
 
@@ -228,6 +236,11 @@ export const DEFAULT_SETTINGS: Settings = {
   alertQuota: true,
   alertForecast: true,
   alertExpiry: true,
+  alertSite: true,
+  alertCert: true,
+  alertLoss: true,
+  // 跨境线路晚高峰丢百分之几是常态，按那个水平告警等于每晚都响
+  lossWarnPercent: 20,
   alertCooldownMinutes: 30,
 
   metricRetentionHours: 26,
@@ -331,6 +344,10 @@ export function sanitizeSettings(patch: Partial<Settings>, base: Settings = DEFA
     alertQuota: bool(p.alertQuota, base.alertQuota),
     alertForecast: bool(p.alertForecast, base.alertForecast),
     alertExpiry: bool(p.alertExpiry, base.alertExpiry),
+    alertSite: bool(p.alertSite, base.alertSite),
+    alertCert: bool(p.alertCert, base.alertCert),
+    alertLoss: bool(p.alertLoss, base.alertLoss),
+    lossWarnPercent: clampNum(p.lossWarnPercent, base.lossWarnPercent, 1, 100),
     alertCooldownMinutes: clampNum(p.alertCooldownMinutes, base.alertCooldownMinutes, 0, 1440),
 
     metricRetentionHours: clampNum(p.metricRetentionHours, base.metricRetentionHours, 2, 720),

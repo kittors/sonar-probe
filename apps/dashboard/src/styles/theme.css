@@ -123,6 +123,13 @@
   --chart-c5: #9b6b8f;
   --chart-c6: #2f7d6d;
   --chart-c7: #d6d3d1;
+  /* 多条折线：同样避开橙、黄、红。相邻两色在色弱模拟下也分得开，换色要重新验证 */
+  --chart-line-1: #257de0;
+  --chart-line-2: #00a586;
+  --chart-line-3: #8a4fd0;
+  --chart-line-4: #6b8f00;
+  --chart-line-5: #d6478f;
+  --chart-line-6: #966410;
 
   color-scheme: light;
 }
@@ -187,6 +194,12 @@ html[data-theme='dark'] {
   --chart-c5: #c497b8;
   --chart-c6: #4fb3a0;
   --chart-c7: #3a3a3a;
+  --chart-line-1: #338ced;
+  --chart-line-2: #00a888;
+  --chart-line-3: #a07cf0;
+  --chart-line-4: #7f9f10;
+  --chart-line-5: #e24d8b;
+  --chart-line-6: #b07a1e;
 
   color-scheme: dark;
 }
@@ -2748,6 +2761,105 @@ html[data-theme='dark'] {
   }
   .ds-chart-grid > .ds-surface {
     border: none;
+  }
+
+  /*
+   * 一行一个东西、后面跟几个数的列表：线路、网站。
+   *
+   * 列数少，窄屏上不必横向滚动 —— 名字独占一行，数字三个一排地折下来，
+   * 表头这时候已经对不上列了，改由每个数字自己带上名称。
+   */
+  .ds-rows-head,
+  .ds-rows-row {
+    display: grid;
+    grid-template-columns: var(--cols);
+    align-items: center;
+    gap: 16px;
+  }
+  .ds-rows-head {
+    padding-bottom: 8px;
+    font-size: 12px;
+    color: var(--ds-text-description);
+    border-bottom: 1px solid var(--ds-border);
+  }
+  .ds-rows-row {
+    position: relative;
+    min-height: 52px;
+    padding-block: 9px;
+    border-bottom: 1px solid var(--ds-divider);
+  }
+  .ds-rows-row:last-child {
+    border-bottom: none;
+  }
+  .ds-rows-row > * {
+    min-width: 0;
+  }
+  .ds-rows-sub {
+    display: block;
+    font-size: 12px;
+    color: var(--ds-text-description);
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 720px) {
+    .ds-rows-head {
+      display: none;
+    }
+    .ds-rows-row {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      align-items: start;
+      gap: 8px 12px;
+      padding-block: 14px;
+    }
+    .ds-rows-row > :first-child {
+      grid-column: 1 / -1;
+    }
+    .ds-rows-row > [data-label]::before {
+      content: attr(data-label);
+      display: block;
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      color: var(--ds-text-description);
+    }
+  }
+
+  /* 线路列表的第一格：点它决定这条线画不画。命中区铺满整行 */
+  .ds-line-toggle {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .ds-line-toggle::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+  .ds-line-toggle:focus-visible {
+    outline: none;
+  }
+  .ds-line-toggle:focus-visible::after {
+    outline: 2px solid var(--ds-text-primary);
+    outline-offset: -2px;
+  }
+  .ds-line-toggle:disabled {
+    cursor: not-allowed;
+  }
+  .ds-line-swatch {
+    flex-shrink: 0;
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    border: 1.5px solid var(--ds-border-strong);
+  }
+  .ds-line-toggle[aria-pressed='true'] .ds-line-swatch {
+    border-color: var(--line);
+    background: var(--line);
   }
 
   .ds-legend {

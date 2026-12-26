@@ -531,6 +531,87 @@ CREATE TABLE IF NOT EXISTS notify_channels (
   next_at       INTEGER NOT NULL DEFAULT 0
 );
 
+/*
+ * 探测目标。
+ *
+ * tcp / icmp 由各台机器的采集端测，测的是"从这台机器过去"的延迟和丢包；
+ * http 由面板自己测，测的是网址能不能打开、证书还剩几天。
+ */
+CREATE TABLE IF NOT EXISTS probe_targets (
+  id               TEXT PRIMARY KEY,
+  name             TEXT NOT NULL,
+  kind             TEXT NOT NULL,
+  host             TEXT NOT NULL DEFAULT '',
+  port             INTEGER NOT NULL DEFAULT 0,
+  url              TEXT NOT NULL DEFAULT '',
+  -- 1 = 所有机器都测，以后新接入的也算；0 = 只有 probe_assignments 里那几台
+  all_nodes        INTEGER NOT NULL DEFAULT 1,
+  interval_seconds INTEGER NOT NULL DEFAULT 60,
+  enabled          INTEGER NOT NULL DEFAULT 1,
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS probe_assignments (
+  target_id TEXT NOT NULL,
+  node_id   TEXT NOT NULL,
+  PRIMARY KEY (target_id, node_id)
+) WITHOUT ROWID;
+
+/*
+ * 每一轮探测一行。面板自己测的网址 node_id 为空，sent 恒为 1 ——
+ * 于是"丢包率"对它来说就是不可用率，汇总、清理都不用另写一套。
+ *
+ * 存延迟之和而不是平均值：合并成 5 分钟、1 小时的时候直接相加就是对的。
+ * rtt_max 是这一轮里最慢的那一个包。
+ */
+CREATE TABLE IF NOT EXISTS probe_results (
+  target_id TEXT NOT NULL,
+  node_id   TEXT NOT NULL,
+  ts        INTEGER NOT NULL,
+  -- 0 = 这一轮根本没测成（比如没有发 ICMP 的权限），不算丢包
+  sent      INTEGER NOT NULL,
+  lost      INTEGER NOT NULL,
+  rtt_sum   REAL NOT NULL DEFAULT 0,
+  rtt_max   REAL NOT NULL DEFAULT 0,
+  error     TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (target_id, node_id, ts)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_probe_results_ts ON probe_results(ts);
+
+/* 探测结果的 5 分钟 / 1 小时汇总，档位和 metrics_rollup 一致 */
+CREATE TABLE IF NOT EXISTS probe_rollup (
+  target_id TEXT NOT NULL,
+  node_id   TEXT NOT NULL,
+  res       INTEGER NOT NULL,
+  ts        INTEGER NOT NULL,
+  sent      INTEGER NOT NULL,
+  lost      INTEGER NOT NULL,
+  rtt_sum   REAL NOT NULL,
+  rtt_max   REAL NOT NULL,
+  -- 丢得最狠的那一轮丢了几成。一小时平均 2% 可能是有一分钟完全不通
+  loss_max  REAL NOT NULL,
+  PRIMARY KEY (target_id, node_id, res, ts)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_probe_rollup_ts ON probe_rollup(res, ts);
+
+/* 网址的当前状态。能从 probe_results 推出来，但告警每 15 秒要看一遍，不值得每次现算 */
+CREATE TABLE IF NOT EXISTS probe_sites (
+  target_id   TEXT PRIMARY KEY,
+  checked_at  INTEGER NOT NULL,
+  ok          INTEGER NOT NULL,
+  status      INTEGER NOT NULL DEFAULT 0,
+  ms          REAL NOT NULL DEFAULT 0,
+  error       TEXT NOT NULL DEFAULT '',
+  fail_streak INTEGER NOT NULL DEFAULT 0,
+  -- 这一次中断是从什么时候开始的。0 = 没有中断
+  down_since  INTEGER NOT NULL DEFAULT 0,
+  -- 证书到期时刻。0 = 不是 https，或者还没拿到过
+  cert_expires_at INTEGER NOT NULL DEFAULT 0
+);
+
 /* 发件箱。告警先落在这里再发，网络断了、面板重启了都不会丢 */
 CREATE TABLE IF NOT EXISTS notify_outbox (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -605,6 +686,9 @@ export const NODE_OWNED_TABLES = [
   // 只删挂在这台机器上的；node_id 为空的全局规则不受影响
   'traffic_rules',
   'alert_states',
+  'probe_assignments',
+  'probe_results',
+  'probe_rollup',
 ] as const;
 
 /**
@@ -702,6 +786,9 @@ db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username)
  */
 db.exec(`UPDATE users SET kind='user' WHERE kind='github'`);
 
+/** 演示用的探测目标都带这个前缀。地址是编的，面板不会真去测，清理演示数据时也靠它认 */
+export const DEMO_PREFIX = 'demo_';
+
 /**
  * 清掉模拟器生成的所有数据。
  *
@@ -734,6 +821,13 @@ export function purgeSimulatedData(): { nodes: number; rows: number } {
         .run(...(simIds as never[]));
       rows += Number(res.changes ?? 0);
     }
+    for (const table of ['probe_assignments', 'probe_results', 'probe_rollup', 'probe_sites']) {
+      const res = db
+        .prepare(`DELETE FROM ${table} WHERE substr(target_id, 1, ?) = ?`)
+        .run(DEMO_PREFIX.length, DEMO_PREFIX);
+      rows += Number(res.changes ?? 0);
+    }
+    db.prepare('DELETE FROM probe_targets WHERE substr(id, 1, ?) = ?').run(DEMO_PREFIX.length, DEMO_PREFIX);
     // 事件表整个清空，不只是删模拟节点的那些。
     // 模拟器运行期间会随机挑节点编造告警，真实机器也会被编进去 ——
     // 「香港 出站带宽触顶」这种事件从来没发生过，留着比没有更糟。

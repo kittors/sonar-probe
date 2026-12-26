@@ -75,6 +75,10 @@ export interface AgentReport {
   attribution?: { ok?: boolean; reason?: string; detail?: string };
   /** 每机独立密钥。没带就只能上报，拿不到下发指令 */
   secret?: string;
+  /** 手上这份探测任务的版本。0.4.0 起的 agent 才会带，刚启动时是空串 */
+  probeRev?: string;
+  /** 上次上报之后测完的探测结果，格式见 probes.ts 的 ingestResults */
+  probeResults?: unknown;
   /** SSH 实况，老 agent 不带这一段 */
   ssh?: {
     sshdVersion?: string;

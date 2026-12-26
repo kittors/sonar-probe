@@ -325,6 +325,24 @@ export const api = {
   testNotifyChannel: (id: string) =>
     req<{ ok: boolean; error: string }>(`/api/notify/channels/${id}/test`, { method: 'POST' }),
 
+  // —— 线路与站点探测
+
+  /** 带地址，需要 probe:manage */
+  probes: () => req<ProbeTarget[]>('/api/probes'),
+
+  createProbe: (body: ProbeInput) =>
+    req<{ id: string }>('/api/probes', { method: 'POST', body: JSON.stringify(body) }),
+
+  updateProbe: (id: string, body: ProbeInput) =>
+    req<{ id: string }>(`/api/probes/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+
+  deleteProbe: (id: string) => req<{ ok: boolean }>(`/api/probes/${id}`, { method: 'DELETE' }),
+
+  sites: () => req<SiteView[]>('/api/sites'),
+
+  nodeProbes: (id: string, range: ProbeRange) =>
+    req<NodeProbesView>(`/api/nodes/${encodeURIComponent(id)}/probes?range=${range}`),
+
   // —— SSH
 
   sshKeys: () => req<SshKey[]>('/api/ssh/keys'),
@@ -533,6 +551,11 @@ export interface PanelSettings {
   alertQuota: boolean;
   alertForecast: boolean;
   alertExpiry: boolean;
+  alertSite: boolean;
+  alertCert: boolean;
+  alertLoss: boolean;
+  /** 丢包率到多少才算线路有问题，百分比 */
+  lossWarnPercent: number;
   /** 同一件事反复发生时，两次告警至少隔多久，分钟 */
   alertCooldownMinutes: number;
 
@@ -573,6 +596,105 @@ export interface ChannelInput {
   url?: string;
   authorization?: string | null;
   template?: string;
+}
+
+// ————————————————————————————————————————————————————————
+// 线路与站点探测。对应 apps/server/src/probes.ts
+// ————————————————————————————————————————————————————————
+
+/** tcp / icmp 由各台机器的采集端测，http 由面板测 */
+export type ProbeKind = 'tcp' | 'icmp' | 'http';
+export type ProbeRange = '1h' | '6h' | '24h' | '7d' | '30d';
+/** off = 采集端关了探测；no_secret = 采集端没有这台机器自己的密钥 */
+export type AgentProbeState = 'ready' | 'off' | 'no_secret' | 'too_old';
+
+export interface ProbeInput {
+  name?: string;
+  /** 建好之后不能改 */
+  kind?: ProbeKind;
+  host?: string;
+  port?: number;
+  url?: string;
+  allNodes?: boolean;
+  nodeIds?: string[];
+  intervalSeconds?: number;
+  enabled?: boolean;
+}
+
+export interface ProbeTarget {
+  id: string;
+  name: string;
+  kind: ProbeKind;
+  host: string;
+  port: number;
+  url: string;
+  allNodes: boolean;
+  nodeIds: string[];
+  intervalSeconds: number;
+  enabled: boolean;
+  createdAt: number;
+  /** 测它的每台机器最近一轮的结果。ts 为 0 = 还没有结果 */
+  results: Array<{
+    nodeId: string;
+    nodeName: string;
+    state: AgentProbeState;
+    ts: number;
+    ms: number | null;
+    loss: number | null;
+    error: string;
+  }>;
+  /** 只有 http 才有，停用时也是 null */
+  site: SiteView | null;
+}
+
+export interface SiteView {
+  id: string;
+  name: string;
+  /** 没有 probe:manage 时是空串 */
+  url: string;
+  /** pending = 还没测过；shaky = 刚失败一次，等下一轮确认 */
+  state: 'pending' | 'up' | 'shaky' | 'down';
+  checkedAt: number;
+  status: number;
+  ms: number;
+  error: string;
+  downSince: number;
+  /** 0 = 不是 https，或者还没拿到证书 */
+  certExpiresAt: number;
+  uptime24h: number | null;
+  uptime30d: number | null;
+}
+
+export interface ProbePoint {
+  ts: number;
+  /** null = 这一段一个包都没回来 */
+  ms: number | null;
+  msMax: number | null;
+  /** null = 这一段没测成 */
+  loss: number | null;
+  lossMax: number | null;
+}
+
+export interface NodeProbe {
+  id: string;
+  name: string;
+  kind: 'tcp' | 'icmp';
+  /** 没有 probe:manage 时是空串 */
+  address: string;
+  intervalSeconds: number;
+  last: { ts: number; ms: number | null; loss: number | null; error: string } | null;
+  /** 整个区间合计 */
+  ms: number | null;
+  loss: number | null;
+  points: ProbePoint[];
+}
+
+export interface NodeProbesView {
+  state: AgentProbeState;
+  since: number;
+  until: number;
+  stepMs: number;
+  probes: NodeProbe[];
 }
 
 export interface RatesPayload {

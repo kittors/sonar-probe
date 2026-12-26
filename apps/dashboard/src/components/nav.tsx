@@ -8,6 +8,7 @@ import {
   IconFileText,
   IconGauge,
   IconKey,
+  IconNetwork,
   IconScan,
   IconSettings,
   IconShield,
@@ -74,7 +75,7 @@ export const SSH_SECTIONS: Array<Section<SshTab>> = [
   },
 ];
 
-export type AdminTab = 'users' | 'roles' | 'online' | 'audit' | 'traffic' | 'settings';
+export type AdminTab = 'users' | 'roles' | 'online' | 'audit' | 'traffic' | 'probes' | 'settings';
 
 export const ADMIN_SECTIONS: Array<Section<AdminTab>> = [
   {
@@ -118,6 +119,14 @@ export const ADMIN_SECTIONS: Array<Section<AdminTab>> = [
     icon: IconGauge,
     description: '按配额百分比或绝对量设置流量告警，看哪台机器会先撞线。',
     keywords: 'alert 告警 阈值 配额',
+  },
+  {
+    tab: 'probes',
+    label: '探测',
+    cap: 'probe:manage',
+    icon: IconNetwork,
+    description: '从各台机器测线路的延迟和丢包，从面板测网站能不能打开、证书何时到期。',
+    keywords: 'probe ping tcp 延迟 丢包 线路 网站 证书 https 可用率',
   },
   // 放在最后：它管的是全站口径，改的频率远低于前面几项日常要看的东西
   {

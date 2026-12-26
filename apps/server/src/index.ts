@@ -24,6 +24,23 @@ import type { WebSocket } from 'ws';
 
 import { db, pruneAuditLog, pruneTrafficDetail, purgeSimulatedData } from './db.js';
 import { getLongHistory, isLongRange, maintainHistory } from './history.js';
+import {
+  createTarget,
+  deleteTarget,
+  getNodeProbes,
+  getTarget,
+  handleAgentProbes,
+  hideAddresses,
+  isProbeRange,
+  listForAdmin,
+  listSites,
+  maintainProbes,
+  ProbeError,
+  runSiteChecks,
+  updateTarget,
+  type ProbeInput,
+  type ProbeTarget,
+} from './probes.js';
 import { refreshRates, refreshRatesIfStale, ratesPayload } from './rates.js';
 import {
   COMMON_TIMEZONES,
@@ -2732,6 +2749,91 @@ app.post<{ Params: { id: string } }>(
 );
 
 // ————————————————————————————————————————————————————————
+// 线路与站点探测
+//
+// 看结果是 probe:view，增删改是 probe:manage。地址只跟着后者走：
+// 探测目标里常有内网域名，看得到线路好坏的人不必因此看到整张网络拓扑。
+// ————————————————————————————————————————————————————————
+
+/** 审计里记名字和类型，不记地址 —— 看得到审计的人不一定看得到地址 */
+function auditProbe(req: FastifyRequest, action: string, target: ProbeTarget): void {
+  audit({
+    userId: req.auth!.user.id,
+    sessionId: req.auth!.sessionId,
+    action,
+    target: target.name,
+    detail: `${target.kind.toUpperCase()} ${target.enabled ? '启用' : '停用'}`,
+    ip: ip(req),
+    userAgent: ua(req),
+  });
+}
+
+function probeFailure(reply: FastifyReply, err: unknown) {
+  if (err instanceof ProbeError) return reply.code(err.status).send({ error: err.message });
+  throw err;
+}
+
+app.get('/api/probes', { preHandler: requireCap('probe:manage') }, async () => listForAdmin(listNodeStates()));
+
+app.post<{ Body: ProbeInput }>(
+  '/api/probes',
+  { preHandler: requireCap('probe:manage') },
+  async (req, reply) => {
+    try {
+      const target = createTarget(req.body ?? {});
+      auditProbe(req, 'probe.create', target);
+      return reply.code(201).send(target);
+    } catch (err) {
+      return probeFailure(reply, err);
+    }
+  },
+);
+
+app.patch<{ Params: { id: string }; Body: ProbeInput }>(
+  '/api/probes/:id',
+  { preHandler: requireCap('probe:manage') },
+  async (req, reply) => {
+    try {
+      const target = updateTarget(req.params.id, req.body ?? {});
+      auditProbe(req, 'probe.update', target);
+      return target;
+    } catch (err) {
+      return probeFailure(reply, err);
+    }
+  },
+);
+
+app.delete<{ Params: { id: string } }>(
+  '/api/probes/:id',
+  { preHandler: requireCap('probe:manage') },
+  async (req, reply) => {
+    const target = getTarget(req.params.id);
+    if (!target || !deleteTarget(target.id)) {
+      return reply.code(404).send({ error: '这个探测目标已经不在了' });
+    }
+    auditProbe(req, 'probe.delete', target);
+    return { ok: true };
+  },
+);
+
+app.get('/api/sites', { preHandler: requireCap('probe:view') }, async (req) => {
+  const sites = listSites();
+  return req.auth!.caps.has('probe:manage') ? sites : sites.map((s) => ({ ...s, url: '' }));
+});
+
+app.get<{ Params: { id: string }; Querystring: { range?: string } }>(
+  '/api/nodes/:id/probes',
+  // 线路是详情页的一部分，进不了详情页的人也不该从这里绕进来
+  { preHandler: [requireCap('node:detail'), requireCap('probe:view')] },
+  async (req, reply) => {
+    const node = getNodeState(req.params.id);
+    if (!node) return reply.code(404).send({ error: '节点不存在' });
+    const view = getNodeProbes(node, isProbeRange(req.query.range) ? req.query.range : '1h');
+    return req.auth!.caps.has('probe:manage') ? view : hideAddresses(view);
+  },
+);
+
+// ————————————————————————————————————————————————————————
 // 采集端上报
 //
 // 这几个接口不走用户会话，用独立的 agent token 认证。
@@ -2832,13 +2934,17 @@ app.post<{ Body: { token?: string } & AgentReport }>('/api/agent/report', async 
    * 没升级的 agent 照常上报，只是拿不到指令。这道闸门让升级是自愿、可观测、
    * 可回滚的：老 agent 一切如常，新能力只给验证过身份的那些。
    */
-  if (!nodeSecretValid(req.body.nodeId, req.body.secret)) {
+  const secretOk = nodeSecretValid(req.body.nodeId, req.body.secret);
+  const probes = handleAgentProbes(req.body.nodeId, req.body, secretOk);
+  if (!secretOk) {
     return { ok: true, commands: [] };
   }
 
   const claimed = claimFor(req.body.nodeId);
   return {
     ok: true,
+    // 只在任务变了的时候才带，平时的响应不变大
+    ...(probes ? { probes } : {}),
     commands: claimed.map((c) => ({
       id: c.id,
       kind: c.kind,
@@ -3050,14 +3156,17 @@ setInterval(() => {
 /** 降采样加清理。失败只记日志：它不该拖住同一个定时器里的其他清理，下一分钟会从断点接着收 */
 function runHistoryMaintenance(): void {
   const s = getSettings();
-  try {
-    maintainHistory({
-      rawHours: s.metricRetentionHours,
-      fineDays: s.historyFineDays,
-      coarseDays: s.historyCoarseDays,
-    });
-  } catch (err) {
-    app.log.error({ err }, 'history rollup failed');
+  const retention = {
+    rawHours: s.metricRetentionHours,
+    fineDays: s.historyFineDays,
+    coarseDays: s.historyCoarseDays,
+  };
+  for (const [what, maintain] of [['history', maintainHistory], ['probe', maintainProbes]] as const) {
+    try {
+      maintain(retention);
+    } catch (err) {
+      app.log.error({ err }, `${what} rollup failed`);
+    }
   }
 }
 
@@ -3114,6 +3223,14 @@ setInterval(() => {
     })
     .catch((err) => app.log.error({ err }, 'alert delivery failed'));
 }, 15_000);
+
+/*
+ * 网址探测。每 5 秒看一眼谁到点了，真正的间隔由每个目标自己定。
+ * 没有目标时这一步就是一次空查询。
+ */
+setInterval(() => {
+  void runSiteChecks().catch((err) => app.log.error({ err }, 'site check failed'));
+}, 5_000);
 
 const ALERT_TEMPLATES = [
   { level: 'warn' as const, kind: 'load', msg: (n: string) => `${n} 1 分钟负载持续高于核心数` },

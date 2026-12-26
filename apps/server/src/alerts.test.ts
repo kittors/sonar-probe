@@ -23,6 +23,7 @@ let alerts: typeof import('./alerts.js');
 let settings: typeof import('./settings.js');
 let rules: typeof import('./traffic-rules.js');
 let notify: typeof import('./notify.js');
+let probes: typeof import('./probes.js');
 let NOW: number;
 
 interface Seed {
@@ -56,13 +57,19 @@ function traffic(id: string, bytes: number, day = settings.dayKeyIn('UTC', NOW))
 const run = (now = NOW, bootAt = LONG_AGO) => alerts.runAlertCycle({ now, bootAt }).map((e) => e.message);
 
 /** 只看某一类，免得每个用例都要先把别的条件摆平 */
-function only(kind: 'Offline' | 'Disk' | 'Quota' | 'Forecast' | 'Expiry' | 'none', extra = {}) {
+function only(
+  kind: 'Offline' | 'Disk' | 'Quota' | 'Forecast' | 'Expiry' | 'Site' | 'Cert' | 'Loss' | 'none',
+  extra = {},
+) {
   settings.updateSettings({
     alertOffline: kind === 'Offline',
     alertDisk: kind === 'Disk',
     alertQuota: kind === 'Quota',
     alertForecast: kind === 'Forecast',
     alertExpiry: kind === 'Expiry',
+    alertSite: kind === 'Site',
+    alertCert: kind === 'Cert',
+    alertLoss: kind === 'Loss',
     ...extra,
   });
 }
@@ -75,6 +82,7 @@ before(async () => {
   alerts = await import('./alerts.js');
   rules = await import('./traffic-rules.js');
   notify = await import('./notify.js');
+  probes = await import('./probes.js');
 });
 
 after(() => {
@@ -84,7 +92,8 @@ after(() => {
 
 beforeEach(() => {
   NOW = Date.now();
-  for (const t of ['nodes', 'metrics', 'daily_traffic', 'traffic_rules', 'alert_states', 'events', 'settings', 'notify_channels', 'notify_outbox']) {
+  for (const t of ['nodes', 'metrics', 'daily_traffic', 'traffic_rules', 'alert_states', 'events', 'settings', 'notify_channels', 'notify_outbox',
+    'probe_targets', 'probe_assignments', 'probe_results', 'probe_sites']) {
     db.exec(`DELETE FROM ${t}`);
   }
   settings.invalidateSettingsCache();
@@ -315,4 +324,170 @@ test('配额换档之后掉回去再回来，补发时仍然算数', () => {
   traffic('a', 0.85 * TB);
   run();
   assert.equal(alerts.ongoingAlerts({ now: NOW, bootAt: LONG_AGO }).length, 1);
+});
+
+// —— 网址与证书
+
+const web = () => probes.createTarget({ name: '官网', kind: 'http', url: 'https://example.com/' }, NOW);
+const check = (id: string, ok: boolean, at: number, certExpiresAt = 0) =>
+  probes.recordSiteCheck(
+    id,
+    { ok, status: ok ? 200 : 502, ms: 20, error: ok ? '' : '返回 HTTP 502', certExpiresAt },
+    at,
+  );
+
+test('网址：失败一次不响，连着两次才说，恢复时带上中断了多久', () => {
+  only('Site');
+  const { id } = web();
+  assert.deepEqual(run(), [], '还没测过，不能算打不开');
+  check(id, true, NOW);
+  assert.deepEqual(run(), []);
+  check(id, false, NOW + MIN);
+  assert.deepEqual(run(NOW + MIN), []);
+  check(id, false, NOW + 2 * MIN);
+  const [down, ...rest] = run(NOW + 2 * MIN);
+  assert.match(down!, /^官网 打不开：返回 HTTP 502，从 /);
+  assert.equal(rest.length, 0);
+  check(id, false, NOW + 3 * MIN);
+  assert.deepEqual(run(NOW + 3 * MIN), []);
+  check(id, true, NOW + 11 * MIN);
+  assert.deepEqual(run(NOW + 11 * MIN), ['官网 恢复访问，中断了 10 分钟']);
+
+  const ev = db.prepare("SELECT node_id FROM events WHERE kind='site' LIMIT 1").get() as { node_id: unknown };
+  assert.equal(ev.node_id, null, '不属于哪台机器，事件里不能挂一个空的机器链接');
+});
+
+test('网址挂着的时候把它删了、停了、关了告警：安静收尾，不报"恢复"', () => {
+  const ways: Array<(id: string) => void> = [
+    (id) => probes.deleteTarget(id),
+    (id) => probes.updateTarget(id, { enabled: false }),
+    () => settings.updateSettings({ alertSite: false }),
+  ];
+  for (const stop of ways) {
+    only('Site');
+    db.exec('DELETE FROM alert_states');
+    db.exec('DELETE FROM probe_targets');
+    const { id } = web();
+    check(id, false, NOW);
+    check(id, false, NOW + MIN);
+    assert.equal(run(NOW + MIN).length, 1);
+    stop(id);
+    assert.deepEqual(run(NOW + 2 * MIN), []);
+    assert.equal((db.prepare('SELECT active FROM alert_states').get() as { active: number }).active, 0);
+  }
+});
+
+test('证书：14、7、3、1 天和过期各说一次，换了新证书就重新算', () => {
+  only('Cert');
+  const { id } = web();
+  const expires = NOW + 20 * DAY;
+  check(id, true, NOW, expires);
+  const said: string[] = [];
+  for (let d = 0; d <= 22; d++) {
+    // 证书过期之后站点打不开，拿到的到期日还是那一张的
+    check(id, d < 20, NOW + d * DAY, expires);
+    said.push(...run(NOW + d * DAY).map((m) => m.replace(/（.*/, '').replace(/已于 .* 过期/, '已过期')));
+  }
+  assert.deepEqual(said, [
+    '官网 的证书还有 14 天过期',
+    '官网 的证书还有 7 天过期',
+    '官网 的证书还有 3 天过期',
+    '官网 的证书还有 1 天过期',
+    '官网 的证书已过期',
+  ]);
+  check(id, true, NOW + 23 * DAY, NOW + 113 * DAY);
+  assert.deepEqual(run(NOW + 23 * DAY), [], '续上了');
+  check(id, true, NOW + 107 * DAY, NOW + 113 * DAY);
+  assert.match(run(NOW + 107 * DAY)[0]!, /还有 6 天过期/);
+});
+
+// —— 丢包
+
+const line = (extra = {}) =>
+  probes.createTarget({ name: '香港入口', kind: 'icmp', host: 'hk.example.com', ...extra }, NOW);
+/** 从 from 起每分钟一轮，每轮五个包，lost 是每轮丢几个 */
+function rounds(targetId: string, nodeId: string, from: number, lost: number[], error = '') {
+  lost.forEach((n, i) =>
+    probes.handleAgentProbes(
+      nodeId,
+      { probeRev: 'x', probeResults: [{ id: targetId, ageMs: 0, sent: 5, lost: n, rttAvg: 30, rttMax: 40, error }] },
+      true,
+      from + i * MIN,
+    ),
+  );
+}
+
+test('丢包：一直在丢才说，抖一下不算；回落到告警线一半以下才算恢复', () => {
+  only('Loss', { lossWarnPercent: 20 });
+  node('a');
+  const { id } = line();
+  rounds(id, 'a', NOW, [0, 0, 5, 0, 0]);
+  assert.deepEqual(run(NOW + 4 * MIN), [], '合计 20%，但只有一轮在丢');
+
+  rounds(id, 'a', NOW + 5 * MIN, [2, 1, 2, 2, 1]);
+  assert.deepEqual(run(NOW + 9 * MIN), ['a 到「香港入口」近 5 分钟丢包 32%']);
+  assert.deepEqual(run(NOW + 9 * MIN), []);
+
+  // 降到 16%：低于告警线，但还没好
+  rounds(id, 'a', NOW + 10 * MIN, [1, 1, 0, 1, 1]);
+  assert.deepEqual(run(NOW + 14 * MIN), []);
+  rounds(id, 'a', NOW + 15 * MIN, [0, 0, 0, 1, 0]);
+  assert.deepEqual(run(NOW + 19 * MIN), ['a 到「香港入口」恢复正常，近 5 分钟丢包 4%']);
+});
+
+test('丢包：完全不通时说"不通"并带上原因', () => {
+  only('Loss');
+  node('a');
+  const { id } = line();
+  rounds(id, 'a', NOW, [5, 5, 5, 5, 5], 'dns');
+  assert.deepEqual(run(NOW + 4 * MIN), ['a 到「香港入口」已经 5 分钟不通（域名解析不到）']);
+});
+
+test('丢包：刚加上的目标、没权限测的机器、失联的机器，都不下结论', () => {
+  only('Loss');
+  node('a');
+  const { id } = line();
+  rounds(id, 'a', NOW, [5, 5]);
+  assert.deepEqual(run(NOW + MIN), [], '才两轮');
+  rounds(id, 'a', NOW + 2 * MIN, [5, 5, 5]);
+  assert.equal(run(NOW + 4 * MIN).length, 1);
+  assert.deepEqual(run(NOW + 60 * MIN), [], '之后一轮都没报上来：不是恢复，也不再响');
+  assert.equal((db.prepare('SELECT active FROM alert_states').get() as { active: number }).active, 1);
+
+  node('b');
+  for (let i = 0; i < 5; i++) {
+    probes.handleAgentProbes(
+      'b',
+      { probeRev: 'x', probeResults: [{ id, ageMs: 0, sent: 0, lost: 0, error: 'permission' }] },
+      true,
+      NOW + i * MIN,
+    );
+  }
+  db.exec("DELETE FROM alert_states");
+  assert.equal(run(NOW + 4 * MIN).filter((m) => m.startsWith('b')).length, 0);
+});
+
+test('丢包：不再让这台机器测了，就安静收尾', () => {
+  only('Loss');
+  node('a');
+  node('b');
+  const { id } = line();
+  rounds(id, 'a', NOW, [5, 5, 5, 5, 5]);
+  assert.equal(run(NOW + 4 * MIN).length, 1);
+  probes.updateTarget(id, { allNodes: false, nodeIds: ['b'] });
+  assert.deepEqual(run(NOW + 5 * MIN), []);
+  assert.equal((db.prepare('SELECT active FROM alert_states').get() as { active: number }).active, 0);
+});
+
+test('推送内容里带着探测目标的名字，机器名留空也不影响', () => {
+  only('Site');
+  const channel = notify.createChannel({ kind: 'webhook', name: 'w', url: 'https://example.com/hook' });
+  const { id } = web();
+  check(id, false, NOW);
+  check(id, false, NOW + MIN);
+  run(NOW + MIN);
+  const row = db.prepare('SELECT notes FROM notify_outbox WHERE channel_id=?').get(channel.id) as { notes: string };
+  const [note] = JSON.parse(row.notes) as Array<Record<string, unknown>>;
+  assert.equal(note!.target, '官网');
+  assert.equal(note!.nodeId, '');
 });

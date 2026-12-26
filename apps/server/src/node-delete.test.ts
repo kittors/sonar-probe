@@ -65,6 +65,12 @@ function seedEveryTable(id: string, alias: string) {
   db.prepare(
     `INSERT INTO traffic_rules (id, node_id, threshold, created_at) VALUES (?, ?, 100, ?)`,
   ).run(`r-${id}`, id, NOW);
+  db.prepare(`INSERT INTO probe_assignments (target_id, node_id) VALUES ('pb', ?)`).run(id);
+  db.prepare(`INSERT INTO probe_results (target_id, node_id, ts, sent, lost) VALUES ('pb', ?, ?, 5, 0)`).run(id, NOW);
+  db.prepare(
+    `INSERT INTO probe_rollup (target_id, node_id, res, ts, sent, lost, rtt_sum, rtt_max, loss_max)
+     VALUES ('pb', ?, 300000, ?, 5, 0, 1, 1, 0)`,
+  ).run(id, NOW);
   db.prepare(`INSERT INTO alert_states (key, node_id, kind, active) VALUES (?, ?, 'offline', 1)`).run(
     `offline:${id}`,
     id,

@@ -1,6 +1,7 @@
 import { db, isFreshDatabase } from '../db.js';
 import { FINE_MS, rebuildCoarse } from '../history.js';
 import { dayKeyIn, getSettings } from '../settings.js';
+import { seedProbes, tickProbes } from './probes-demo.js';
 import { Rng, clamp, ouStep } from './rng.js';
 import {
   ROLE_PROFILES,
@@ -311,7 +312,8 @@ export function seedDatabase(): void {
         now + seed.expireInDays * DAY_MS,
         seed.trafficQuotaTb * 1024 * GB,
         JSON.stringify(seed.tags),
-        '0.1.0',
+        // 会测线路的最低版本，再低的话线路页只会显示一句「采集端太旧」
+        '0.4.0',
         st.bootTime,
         now - (seed.uptimeDays + 4) * DAY_MS,
         lastSeen,
@@ -322,6 +324,7 @@ export function seedDatabase(): void {
       seedPeers(st, now);
     }
     rebuildCoarse();
+    seedProbes(NODE_SEEDS.filter((s) => s.health !== 'offline').map((s) => s.id), now);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
@@ -710,6 +713,7 @@ export function tick(dtSec: number): Metric[] {
     db.exec('ROLLBACK');
     throw err;
   }
+  tickProbes(out.map((m) => m.nodeId), now);
   return out;
 }
 

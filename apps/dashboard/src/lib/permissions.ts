@@ -41,6 +41,12 @@ export const CAPABILITIES = {
   'alert:view': { label: '查看流量阈值', group: '告警', risk: 'low' },
   'alert:manage': { label: '增删改流量阈值', group: '告警', risk: 'medium' },
 
+  // —— 探测
+  // 看得到名字和结果，看不到地址：地址只给能管理的人
+  'probe:view': { label: '查看线路质量与站点状态', group: '探测', risk: 'low' },
+  // 目标填什么地址，所有机器就会去连什么地址，所以算高危
+  'probe:manage': { label: '增删改探测目标（会让机器去连指定地址）', group: '探测', risk: 'high' },
+
   // —— SSH
   'ssh:view': { label: '查看 SSH 接入方式与别名', group: 'SSH', risk: 'medium' },
   'ssh:keys': { label: '管理自己的公钥', group: 'SSH', risk: 'low' },

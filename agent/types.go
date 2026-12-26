@@ -93,6 +93,14 @@ type Report struct {
 	Attribution *AttributionStatus `json:"attribution,omitempty"`
 	// 每机独立密钥。注册时由面板下发，没带就只能上报、拿不到下发指令
 	Secret string `json:"secret,omitempty"`
+	/*
+	 * 手上这份探测任务的版本。0.4.0 起每次都带，刚启动时是空串。
+	 *
+	 * 不能加 omitempty：面板靠"有没有这个字段"区分"还没领到任务"和"版本太旧，不会测"。
+	 */
+	ProbeRev string `json:"probeRev"`
+	// 还没送到面板的探测结果
+	ProbeResults []ProbeResult `json:"probeResults,omitempty"`
 	// SSH 实况。采不到时整块省略，面板据此区分"没有钥匙"和"采不到"
 	SSH *SSHFacts `json:"ssh,omitempty"`
 }

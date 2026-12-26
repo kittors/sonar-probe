@@ -25,6 +25,7 @@ import {
 } from '../lib/format';
 
 import { Ring } from '../components/charts/Ring';
+import { ChartCard } from '../components/charts/ChartCard';
 import { TimeChart } from '../components/charts/TimeChart';
 import { TrafficBars } from '../components/charts/TrafficBars';
 import { BarList, StackedBar } from '../components/charts/BarList';
@@ -48,6 +49,7 @@ import {
 } from '../components/DateRangePicker';
 import { NodeEditDialog } from '../components/NodeEditDialog';
 import { NodeDeleteDialog } from '../components/NodeDeleteDialog';
+import { NodeProbes } from '../components/NodeProbes';
 import { CountryBadge } from '../components/CountryBadge';
 import { Tooltip } from '../components/Tooltip';
 import {
@@ -93,7 +95,7 @@ const LONG_RANGE: Partial<Record<MetricRange, { stepMs: number; spanMs: number; 
   '7d': { stepMs: 15 * 60_000, spanMs: 7 * 86_400_000, stepLabel: '15 分钟' },
   '30d': { stepMs: 3600_000, spanMs: 30 * 86_400_000, stepLabel: '1 小时' },
 };
-type Tab = 'load' | 'traffic' | 'security';
+type Tab = 'load' | 'traffic' | 'probes' | 'security';
 
 export function NodeDetail() {
   const { id } = useParams<{ id: string }>();
@@ -256,6 +258,7 @@ export function NodeDetail() {
   const tabs: Array<{ value: Tab; label: string; count?: number }> = [
     { value: 'load', label: '负载' },
     { value: 'traffic', label: '流量' },
+    ...(can('probe:view') ? [{ value: 'probes' as Tab, label: '线路' }] : []),
     ...(showSecurity
       ? [{ value: 'security' as Tab, label: '安全', count: activeRules.length || undefined }]
       : []),
@@ -751,6 +754,9 @@ export function NodeDetail() {
             </div>
           )}
 
+          {/* —— 线路 —— */}
+          {activeTab === 'probes' && <NodeProbes nodeId={node.id} />}
+
           {/* —— 安全 —— */}
           {activeTab === 'security' && (
             <div style={{ display: 'grid', gap: 16 }}>
@@ -1127,44 +1133,6 @@ function RingCell({
     </div>
   );
   return hint ? <Tooltip content={hint}>{cell}</Tooltip> : cell;
-}
-
-function ChartCard({
-  title,
-  legend,
-  children,
-}: {
-  title: string;
-  legend: Array<[string, string]>;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="ds-chart-card">
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          marginBottom: 8,
-          flexWrap: 'wrap',
-        }}
-      >
-        <span className="ds-card-title" style={{ fontSize: 14 }}>
-          {title}
-        </span>
-        <span className="ds-legend">
-          {legend.map(([label, color]) => (
-            <span key={label}>
-              <i style={{ background: color }} />
-              {label}
-            </span>
-          ))}
-        </span>
-      </div>
-      {children}
-    </div>
-  );
 }
 
 /** 卡片副标题里那句区间描述。命中快捷项就用它的说法，比两个日期好读 */

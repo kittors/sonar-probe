@@ -73,6 +73,30 @@ test('admin 的能力集不可编辑', () => {
   );
 });
 
+test('升级时给内置角色补发新能力，只补一次，也不动管理员改过的其他部分', async (t) => {
+  const { db } = await import('./db.js');
+  const factory = JSON.stringify(roles.getRole('viewer')!.capabilities);
+  t.after(() => {
+    db.prepare("UPDATE roles SET capabilities=? WHERE id='viewer'").run(factory);
+    roles.ensureSystemRoles();
+  });
+  const capsOf = (id: string) => roles.getRole(id)!.capabilities;
+  assert.ok(capsOf('viewer').includes('probe:view'));
+  assert.ok(!capsOf('guest').includes('probe:view'), '访客是匿名就能领的身份，看不到');
+  assert.ok(!capsOf('operator').includes('probe:manage'));
+
+  // 老库：没有这项能力，管理员还收紧过别的
+  db.prepare("UPDATE roles SET capabilities=? WHERE id='viewer'").run('["node:list"]');
+  db.exec("DELETE FROM meta WHERE key='role_grant:probe:view'");
+  roles.ensureSystemRoles();
+  assert.deepEqual(capsOf('viewer'), ['node:list', 'probe:view']);
+
+  // 补过之后又被收回：重启不能再加回去
+  db.prepare("UPDATE roles SET capabilities=? WHERE id='viewer'").run('["node:list"]');
+  roles.ensureSystemRoles();
+  assert.deepEqual(capsOf('viewer'), ['node:list']);
+});
+
 test('系统角色不能删除', () => {
   assert.throws(() => roles.deleteRole('viewer'), /系统角色/);
   assert.throws(() => roles.deleteRole('anonymous'), /系统角色/);

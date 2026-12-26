@@ -139,6 +139,14 @@ export const CATEGORY_COLOR: Record<string, string> = {
   closed: 'var(--chart-c7)',
 };
 
+/**
+ * 同一张图上画好几条折线时用的颜色，按顺序取，用完为止，不循环。
+ *
+ * 分类色（--chart-c*）给色块用没问题，画成 1.5px 的细线就分不开了，
+ * 色弱的人更是只看得出两三条，所以单独配了一组。六条是上限，再多颜色就开始互相像。
+ */
+export const LINE_COLORS = [1, 2, 3, 4, 5, 6].map((i) => `var(--chart-line-${i})`);
+
 export const CATEGORY_LABEL: Record<string, string> = {
   web: '网站/反代',
   database: '数据库',

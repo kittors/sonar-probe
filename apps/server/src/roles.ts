@@ -72,6 +72,7 @@ const SEED: Array<Omit<RoleDef, 'createdAt' | 'updatedAt'>> = [
       'traffic:daily', 'traffic:services', 'traffic:peers',
       'block:view', 'block:preflight', 'block:dryrun', 'block:enforce', 'block:remove',
       'alert:view', 'alert:manage',
+      'probe:view',
       'audit:view',
       'settings:view',
       /*
@@ -97,6 +98,7 @@ const SEED: Array<Omit<RoleDef, 'createdAt' | 'updatedAt'>> = [
       'traffic:daily', 'traffic:services', 'traffic:peers',
       'block:view',
       'alert:view',
+      'probe:view',
       'settings:view',
       // 只给"管自己的公钥"：别人给他授权之后，他得能自己登记 key
       'ssh:keys',
@@ -188,6 +190,27 @@ function load(): Map<string, RoleDef> {
   return map;
 }
 
+/**
+ * 新增的能力点，给已有部署里的内置角色补发一次。
+ *
+ * 内置角色的能力集建库之后就归管理员管，出厂定义改了也不会同步过去 ——
+ * 不补的话，升级上来的面板里除了管理员谁都看不到新功能，还没有任何提示。
+ * 只补一次：补过之后管理员要是收回了，重启不能又给加回去。
+ */
+function grantOnce(cap: Capability, roleIds: string[]): void {
+  const key = `role_grant:${cap}`;
+  if (db.prepare('SELECT 1 FROM meta WHERE key=?').get(key)) return;
+  for (const id of roleIds) {
+    const row = db.prepare('SELECT capabilities FROM roles WHERE id=?').get(id) as
+      | { capabilities: string }
+      | undefined;
+    if (!row) continue;
+    const caps = sanitizeCapabilities([...(JSON.parse(row.capabilities || '[]') as string[]), cap]);
+    db.prepare('UPDATE roles SET capabilities=? WHERE id=?').run(JSON.stringify(caps), id);
+  }
+  db.prepare('INSERT OR REPLACE INTO meta (key,value) VALUES (?,?)').run(key, String(Date.now()));
+}
+
 /** 建表后补齐系统角色。已存在的一律不动，避免覆盖管理员的调整。 */
 export function ensureSystemRoles(): void {
   const now = Date.now();
@@ -212,6 +235,8 @@ export function ensureSystemRoles(): void {
   const fix = db.prepare('UPDATE roles SET system=1 WHERE id=? AND system=0');
   for (const s of SEED) fix.run(s.id);
   db.prepare('UPDATE roles SET locked=1 WHERE id=?').run(SYSTEM_ROLE.admin);
+
+  grantOnce('probe:view', [SYSTEM_ROLE.operator, SYSTEM_ROLE.viewer]);
 
   invalidate();
 }

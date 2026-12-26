@@ -729,7 +729,16 @@ function AlertSection({
   const quotaSteps = [draft.quotaWarnPercent, ...[95, 100].filter((p) => p > draft.quotaWarnPercent)];
   const expirySteps = [draft.expiryWarnDays, ...[3, 1].filter((d) => d < draft.expiryWarnDays)];
 
-  const items: Array<{ key: 'alertOffline' | 'alertDisk' | 'alertQuota' | 'alertForecast' | 'alertExpiry'; label: string; hint: string }> = [
+  type AlertKey =
+    | 'alertOffline'
+    | 'alertDisk'
+    | 'alertQuota'
+    | 'alertForecast'
+    | 'alertExpiry'
+    | 'alertLoss'
+    | 'alertSite'
+    | 'alertCert';
+  const items: Array<{ key: AlertKey; label: string; hint: string }> = [
     { key: 'alertOffline', label: '机器离线与恢复', hint: '离线说一次，回来再说一次' },
     { key: 'alertDisk', label: '磁盘', hint: `超过 ${draft.diskWarnPercent}% 时告警，回落 5 个百分点才算恢复` },
     {
@@ -747,6 +756,13 @@ function AlertSection({
       label: '到期',
       hint: `还剩 ${expirySteps.join('、')} 天和到期之后各提醒一次`,
     },
+    {
+      key: 'alertLoss',
+      label: '线路丢包',
+      hint: `最近几轮合计丢包到 ${draft.lossWarnPercent}%、而且过半轮次都在丢，才告警；恢复时再说一次`,
+    },
+    { key: 'alertSite', label: '网站打不开与恢复', hint: '连续两次打不开才告警，恢复时再说一次' },
+    { key: 'alertCert', label: '网站证书', hint: '还剩 14、7、3、1 天和过期之后各提醒一次' },
   ];
 
   return (
@@ -787,6 +803,17 @@ function AlertSection({
             editable={editable}
             defaultValue={defaults.alertCooldownMinutes}
             hint="同一台机器反复掉线时，两次告警至少隔这么久"
+          />
+          <NumberField
+            label="丢包告警"
+            value={draft.lossWarnPercent}
+            onChange={(v) => set('lossWarnPercent', v)}
+            suffix="% 时"
+            min={1}
+            max={100}
+            editable={editable}
+            defaultValue={defaults.lossWarnPercent}
+            hint="从某台机器到某个目标的丢包率，降到它的一半以下才算恢复"
           />
         </FieldRow>
       </div>

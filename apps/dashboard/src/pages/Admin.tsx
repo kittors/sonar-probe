@@ -10,6 +10,7 @@ import { type Capability, type Role, type RoleInfo } from '../lib/permissions';
 import { ago, bytes, clockTime, count, isNearQuota, percent, quotaTone } from '../lib/format';
 import { CountryBadge } from '../components/CountryBadge';
 import { Modal } from '../components/Modal';
+import { ProbeTargets } from '../components/ProbeTargets';
 import { Tooltip } from '../components/Tooltip';
 import { Alert, Chip, EmptyState, Field, LinkTabs, PageHeader, RawCheckbox, SectionCard, Segmented, Select, Skeleton, Stat } from '../components/ui';
 import { ADMIN_SECTIONS } from '../components/nav';
@@ -60,7 +61,7 @@ export function Admin() {
           </nav>
         }
         title="管理后台"
-        description="账号与权限、在线与审计、流量阈值，以及全站的计算口径。"
+        description="账号与权限、在线与审计、流量阈值与探测，以及全站的计算口径。"
       />
 
       <div style={{ marginBottom: 24 }}>
@@ -79,6 +80,7 @@ export function Admin() {
       {section.tab === 'online' && <OnlineTab />}
       {section.tab === 'audit' && <AuditTab />}
       {section.tab === 'traffic' && <TrafficTab />}
+      {section.tab === 'probes' && <ProbeTargets />}
       {section.tab === 'settings' && <AdminSettings />}
     </>
   );
@@ -1031,6 +1033,9 @@ const ACTION_LABEL: Record<string, { text: string; color: string }> = {
   'notify.update': { text: '改推送', color: 'var(--color-warn)' },
   'notify.delete': { text: '删推送', color: 'var(--color-warn)' },
   'notify.test': { text: '测推送', color: 'var(--ds-text-description)' },
+  'probe.create': { text: '加探测', color: 'var(--color-brand)' },
+  'probe.update': { text: '改探测', color: 'var(--color-warn)' },
+  'probe.delete': { text: '删探测', color: 'var(--color-warn)' },
 };
 
 function AuditTab() {
